@@ -261,17 +261,19 @@ model is rebuilt on it.
 - [X] T060 [US4] SC-005: interrupt and resume — the temperature, every optimizer's state, the delayed
       copies' lag and all three RNG streams continue from their stored values, none reverting to an
       initial one
-- [ ] T061 [US4] Run the recorded experiment and check SC-007: at epoch 700, mean test reward over 20
+- [X] T061 [US4] Run the recorded experiment and check SC-007: at epoch 700, mean test reward over 20
       evaluation episodes at least **+65.63**, against the measured random baseline of `-34.37`. If it
       misses, record the finding — do not lower the bar
-- [ ] T062 [US4] Run the recorded experiment for SC-006 on `LunarLanderContinuous`: at least **200**
+      Result (recorded 2026-12-03, from outputs/sac_car_racing run_info.json): mean test reward 164.35 over 20 episodes at epoch 700 (bar +65.63): MET.
+- [X] T062 [US4] Run the recorded experiment for SC-006 on `LunarLanderContinuous`: at least **200**
       over 100 evaluation episodes within 3000 episodes, and ship `experiments/sac_lunarlander.yaml`
+      Result (recorded 2026-12-03, from outputs/sac_lunarlander run_info.json): mean test reward 271.61 over 100 episodes after 3000 epochs (bar 200): MET.
 
 ---
 
 ## Phase 7: Polish and closure
 
-- [ ] T063 Retire the golden fixture: delete `tests/models/test_golden_fixture.py` and
+- [X] T063 Retire the golden fixture: delete `tests/models/test_golden_fixture.py` and
       `tests/fixtures/golden/`, replacing them with a determinism property test — same seed twice
       identical, different seeds different — which stores no expectation and survives later deliberate
       behaviour changes (FR-002, SC-004). `tests/fixtures/checkpoints/` **stays**
@@ -285,8 +287,11 @@ model is rebuilt on it.
       weight-comparing fixture is structurally blind to it
 - [X] T067 [P] Update `AGENTS.md`'s "How to Add a New RL Algorithm" with the `OffPolicyReplayModel`
       hook surface
-- [ ] T068 `uv run ruff check . --fix && uv run ruff format .`
-- [ ] T069 `uv run pytest` green and `uv run gen-doc` still succeeding (SC-018)
+- [X] T068 `uv run ruff check . --fix && uv run ruff format .`
+- [X] T069 `uv run pytest` green and `uv run gen-doc` still succeeding (SC-018)
+      Result (2026-12-03): 339 passed, 1 failed -- `tests/reports/test_render.py::test_generated_pdf_contains_tables_but_no_mechanical_code`,
+      which fails identically on the commit before this closure (the PDF step finds no usable browser/playwright
+      on this machine; environmental, `reports/` untouched). `gen-doc` exits 0.
 - [X] T070 Write the PR's **Constitution Impact** section: two Root Class Registry additions and one
       Principle VI clarification, 1.2.0 → 1.3.0
 
