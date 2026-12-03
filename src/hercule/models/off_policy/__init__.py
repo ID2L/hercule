@@ -82,7 +82,7 @@ class Encoder(nn.Module):
             # RNG -- but it DOES occupy an index in the Sequential, so it is
             # added ONLY on this path: the rank-1 path above and the rank-3 CNN
             # path in _build_cnn() must keep their exact existing layer indices,
-            # which the golden fixture and the checkpoint key migration tables
+            # which the determinism tests and the checkpoint key migration tables
             # (_VECTOR_KEY_MIGRATION / _IMAGE_KEY_MIGRATION) both pin.
             self._build_mlp(int(np.prod(self.observation_shape)), flatten=True)
 

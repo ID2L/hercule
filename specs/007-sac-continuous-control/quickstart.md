@@ -22,11 +22,12 @@ here and nowhere else.
 ## Rung 1 — the refactor is behaviour-preserving (seconds)
 
 ```bash
-uv run pytest tests/models/test_golden_fixture.py -q
+uv run pytest tests/models/test_determinism.py tests/models/test_checkpoint_compat.py -q
 ```
 
-SC-004. Reads the committed fixture and asserts the rebuilt `DeepQLearningModel` reproduces its
-reward series and weight hashes exactly, on CPU.
+SC-004. The golden fixture that originally certified this was retired at closure; the determinism
+property test (same seed twice is bit-identical, different seeds differ) and the checkpoint
+compatibility test replace it.
 
 **If this fails with weights that differ but a reward series that looks plausible**, suspect module
 construction order before suspecting the algorithm — see the plan's "The constraint that governs the

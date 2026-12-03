@@ -4,23 +4,17 @@ Run this **once, from `main`, before a single source file is touched**:
 
     uv run python tests/fixtures/capture_baselines.py
 
-Both artifacts it writes are evidence *about* the pre-refactor code, so only the
+The artifacts it writes are evidence *about* the pre-refactor code, so only the
 pre-refactor code can produce them. Once the refactor of feature 007 begins they
 cannot be regenerated, which is precisely what makes them evidence.
 
-Two artifacts, two different jobs:
-
-* ``golden/dqn_baseline.json`` -- per-episode reward series and one SHA-256 per
-  parameter tensor, for three configurations. Certifies that the refactor
-  computes the same **numbers**. Hashes are taken in ``parameters()`` **order**
-  and are deliberately NOT keyed by parameter name: the refactor renames every
-  attribute path (`QNetwork` becomes an encoder plus a head), so a name-keyed
-  fixture would fail the refactor it exists to certify, for a reason that has
-  nothing to do with the numbers.
-* ``checkpoints/`` -- real, loadable `model.json` files. Certify that the
-  refactor leaves those numbers **readable**. The fixture cannot do this: it
-  compares tensors and never opens a file, so a rename that breaks every stored
-  checkpoint is invisible to it.
+The pre-refactor reward/weight-hash fixture (`golden/dqn_baseline.json`) was
+retired at feature closure and replaced by the determinism property test in
+`tests/models/test_determinism.py`; this script now documents how the committed
+`checkpoints/` inputs were produced. They are real, loadable `model.json` files
+that certify the refactor leaves old numbers **readable**: a rename that breaks
+every stored checkpoint is invisible to any test that compares freshly trained
+tensors.
 
 The three configurations cover both network branches. `CartPole-v1` is a 1-D
 `Box` observation and `FrozenLake-v1` is `Discrete` -- whose
@@ -46,7 +40,6 @@ from hercule.models.deep_q_learning import DeepQLearningModel
 
 
 FIXTURES = Path(__file__).parent
-GOLDEN = FIXTURES / "golden"
 CHECKPOINTS = FIXTURES / "checkpoints"
 
 # Chosen so the capture exercises the machinery the refactor moves, rather than
@@ -75,8 +68,7 @@ class ShapedImageEnv(gym.Env):
     (kernel 8 stride 4, then 4/2, then 3/1) without collapsing to a zero-sized
     feature map. The real CarRacing shape (96, 96, 3) would work too and produce
     a ~45 MB checkpoint; this one produces well under a megabyte, which matters
-    because `checkpoints/` is committed and, unlike the golden fixture, is not
-    deleted at feature closure.
+    because `checkpoints/` is committed.
 
     The observation is a deterministic function of the step index so the run
     stays reproducible without drawing from any random stream.
@@ -125,7 +117,7 @@ def _git_head() -> str:
 
 
 def _capture(name: str, env: gym.Env, overrides: dict[str, object], epochs: int) -> tuple[dict, DeepQLearningModel]:
-    """Train one configuration and return its fixture entry plus the trained model."""
+    """Train one configuration and return its entry plus the trained model."""
     model = DeepQLearningModel()
     hyperparameters = {**HYPERPARAMETERS, **overrides}
     if not model.configure(env, hyperparameters):
@@ -167,7 +159,6 @@ def _write_legacy_checkpoint(model: DeepQLearningModel, destination: Path) -> No
 
 
 def main() -> None:
-    GOLDEN.mkdir(parents=True, exist_ok=True)
     CHECKPOINTS.mkdir(parents=True, exist_ok=True)
 
     configurations = [
@@ -195,9 +186,6 @@ def main() -> None:
         fixture["configurations"][name] = entry
         trained[name] = model
         print(f"  {name}: {epochs} epochs, {len(entry['online_parameter_hashes'])} tensors, rewards={entry['rewards']}")
-
-    (GOLDEN / "dqn_baseline.json").write_text(json.dumps(fixture, indent=2), encoding="utf-8")
-    print(f"wrote {GOLDEN / 'dqn_baseline.json'}")
 
     # Two real checkpoints, one per network branch. `cartpole` covers the MLP
     # path, `shaped_image` the convolutional one -- the branch whose state dict

@@ -501,7 +501,7 @@ end user reads.
   `_build_networks()`. That makes the ORDER and NUMBER of parameterised module constructions between the
   seed call and the first forward pass part of the checkpoint format, not an implementation detail:
   reordering two `nn.Linear` calls, or adding or removing one, produces different initial weights from an
-  identical seed, and the resulting diff in a bit-identity test (`tests/models/test_golden_fixture.py`)
+  identical seed, and the resulting diff in a bit-identity test (the golden fixture, since retired)
   looks exactly like a numerical bug in the algorithm while being nothing but a constructor-ordering
   change. Two consequences that actually shaped this feature's code, not abstract caution:
   - `Encoder`'s (`src/hercule/models/off_policy/__init__.py`) encoder/head split — reused by `QNetwork`
@@ -531,12 +531,13 @@ end user reads.
   encoder/head layout, and on the image branch it drops the `network.*` aliases outright rather than
   mapping them, since the current modules register each parameter exactly once.
   This generalises past this one migration: a fixture that compares weight TENSORS is structurally blind to
-  it, because it never opens a file — `tests/fixtures/golden/dqn_baseline.json` re-trains fresh and hashes
-  `parameters()` in enumeration order, which does not care what the keys are named, so it stayed green
-  through the entire encoder/head rename. Bit-identity (does a fresh run produce the same numbers) and
-  loadability (does an old FILE on disk still load) are two different properties and need two different
-  tests: `tests/models/test_golden_fixture.py` for the former, `tests/models/test_checkpoint_compat.py` for
-  the latter — the second loads real pre-refactor `model.json` files committed under
+  it, because it never opens a file — the golden fixture (retired at feature 007's closure and replaced by
+  the determinism property test, `tests/models/test_determinism.py`: same seed twice is bit-identical,
+  different seeds differ, no recorded expectation) re-trained fresh and hashed `parameters()` in enumeration
+  order, which does not care what the keys are named, so it stayed green through the entire encoder/head
+  rename. Bit-identity (does a fresh run produce the same numbers) and loadability (does an old FILE on
+  disk still load) are two different properties and need two different tests: `test_determinism.py` for the
+  former, `tests/models/test_checkpoint_compat.py` for the latter — the second loads real pre-refactor `model.json` files committed under
   `tests/fixtures/checkpoints/` and is the one that would have caught the rename breaking every checkpoint
   already on disk. A related trap on the same refactor: a version-2 checkpoint's `optimizer_state_b64` keys
   Adam's per-parameter moments (`exp_avg`/`exp_avg_sq`) by INTEGER INDEX into `parameters()`, not by name —

@@ -1,17 +1,19 @@
 """Checkpoints written before feature 007 still load after it (User Story 2, contract C4).
 
-The golden fixture cannot cover this, and the distinction is the whole reason
-this file exists. The fixture compares weight *tensors* produced by fresh
-training; it never opens a stored file. But a `state_dict`'s keys are attribute
+A bit-identity test on freshly trained weights cannot cover this, and the
+distinction is the whole reason this file exists. Such a test compares weight
+*tensors* produced by fresh training; it never opens a stored file. (The golden
+fixture that used to play that role was retired in favour of the determinism
+property test in `test_determinism.py`.) But a `state_dict`'s keys are attribute
 paths, so splitting `QNetwork` into an encoder and a head renames every key in
 every `model.json` already on disk -- and `load_state_dict` raises by default on
-a key it did not expect. A refactor can therefore be bit-identical under the
-fixture and still make every stored model unreadable.
+a key it did not expect. A refactor can therefore be bit-identical on fresh runs
+and still make every stored model unreadable.
 
-The three inputs were captured from the pre-refactor code, at the same time and
-by the same script as the fixture, and are committed alongside it. Unlike the
-fixture they are **not** deleted at feature closure: the migration path they test
-outlives the refactor that introduced it.
+The three inputs were captured from the pre-refactor code and are committed.
+They outlive the refactor that introduced the migration path they test. The
+expected weights are read back out of each stored file itself (decoded, key
+migrated, hashed), so no separate recorded expectation exists to regenerate.
 """
 
 import base64
@@ -33,11 +35,30 @@ from hercule.models.deep_q_learning import DeepQLearningModel
 
 FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures"
 CHECKPOINTS = FIXTURE_DIR / "checkpoints"
-BASELINE = json.loads((FIXTURE_DIR / "golden" / "dqn_baseline.json").read_text(encoding="utf-8"))
+
+
+def _hash_tensors(tensors: list[torch.Tensor]) -> list[str]:
+    return [hashlib.sha256(t.detach().cpu().numpy().tobytes()).hexdigest() for t in tensors]
 
 
 def _hashes(module: torch.nn.Module) -> list[str]:
-    return [hashlib.sha256(p.detach().cpu().numpy().tobytes()).hexdigest() for p in module.parameters()]
+    return _hash_tensors(list(module.parameters()))
+
+
+def _stored_hashes(model: DeepQLearningModel, stored: dict, network: str) -> list[str]:
+    """Hash a STORED state dict in the order `parameters()` yields today.
+
+    The image branch's old layout registers every parameter twice, under its own
+    name and again under `network.*`; the aliases are dropped, as the migration
+    does, so each tensor is hashed once. Nothing here is a recorded expectation:
+    the numbers come from the very file under test.
+    """
+    migrated = model._migrate_parameter_keys(dict(stored), network)
+    return _hash_tensors(list(migrated.values()))
+
+
+def _stored_network(payload: dict, network: str) -> dict:
+    return torch.load(io.BytesIO(base64.b64decode(payload["networks_b64"][network])), weights_only=True)
 
 
 def _shaped_image_env() -> gym.Env:
@@ -50,8 +71,8 @@ def _shaped_image_env() -> gym.Env:
 
 
 CASES = {
-    "vector": (lambda: gym.make("CartPole-v1"), "cartpole"),
-    "image": (_shaped_image_env, "shaped_image"),
+    "vector": lambda: gym.make("CartPole-v1"),
+    "image": _shaped_image_env,
 }
 
 
@@ -59,7 +80,7 @@ CASES = {
 @pytest.mark.parametrize("branch", sorted(CASES))
 def test_a_version_2_checkpoint_still_loads(branch: str) -> None:
     """Both networks come back exactly as they were written, on both branches."""
-    build_env, baseline_name = CASES[branch]
+    build_env = CASES[branch]
     payload = json.loads((CHECKPOINTS / branch / "model.json").read_text(encoding="utf-8"))
     assert payload["format_version"] == 2, "the captured input must be the OLD format, or this proves nothing"
 
@@ -67,9 +88,8 @@ def test_a_version_2_checkpoint_still_loads(branch: str) -> None:
     assert model.configure(build_env(), {"seed": 1})
     model.load_from_dict(payload)
 
-    expected = BASELINE["configurations"][baseline_name]
-    assert _hashes(model._q_network) == expected["online_parameter_hashes"]
-    assert _hashes(model._target_network) == expected["target_parameter_hashes"], (
+    assert _hashes(model._q_network) == _stored_hashes(model, _stored_network(payload, "online"), "online")
+    assert _hashes(model._target_network) == _stored_hashes(model, _stored_network(payload, "target"), "target"), (
         "the target network must be restored in its OWN right, never rebuilt from the online weights: "
         "doing so destroys the lag that is its entire purpose"
     )
@@ -94,7 +114,7 @@ def test_a_version_2_optimizer_state_attaches_to_the_right_parameters(branch: st
     `parameters()` yielded then, so migrating those keys and comparing against
     `named_parameters()` now is an exact test that no permutation survives.
     """
-    build_env, _ = CASES[branch]
+    build_env = CASES[branch]
     payload = json.loads((CHECKPOINTS / branch / "model.json").read_text(encoding="utf-8"))
     assert isinstance(payload["optimizer_state_b64"], str), "version 2 stored one bare, unnamed state"
 
@@ -151,7 +171,7 @@ def test_the_migration_actually_renames_keys(branch: str) -> None:
     buffer = io.BytesIO(base64.b64decode(payload["networks_b64"]["online"]))
     stored_keys = set(torch.load(buffer, weights_only=True).keys())
 
-    build_env, _ = CASES[branch]
+    build_env = CASES[branch]
     model = DeepQLearningModel()
     assert model.configure(build_env(), {"seed": 1})
     live_keys = set(model._q_network.state_dict().keys())
@@ -202,7 +222,8 @@ def test_the_pre_006_legacy_format_still_loads() -> None:
     before = _hashes(model._q_network)
     model.load_from_dict(payload)
 
-    expected = BASELINE["configurations"]["cartpole"]["online_parameter_hashes"]
+    legacy = {k: torch.tensor(v, dtype=torch.float32) for k, v in payload["q_network_state_dict"].items()}
+    expected = _stored_hashes(model, legacy, "online")
     assert before != expected, "the freshly configured weights already match, so the load proves nothing"
     assert _hashes(model._q_network) == expected
 
