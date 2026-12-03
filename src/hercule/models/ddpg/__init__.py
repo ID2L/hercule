@@ -47,6 +47,11 @@ class DDPGHyperParams(HyperParamsBase):
     There is deliberately no `weight_decay`: Adam's weight decay adds an L2 term into
     the gradient, so any non-zero value would make the realised update differ from the
     critic and actor objectives this module pins exactly.
+
+    `actor_preactivation_penalty` is an opt-in regulariser that is NOT part of the
+    original paper: it keeps the actor's pre-tanh outputs small so `tanh` cannot
+    saturate (a saturated actor has a zero gradient and cannot recover). It defaults
+    to 0.0, which leaves the actor objective exactly as published.
     """
 
     actor_learning_rate: float = Field(default=1e-4, description="Learning rate for the actor")
@@ -63,6 +68,14 @@ class DDPGHyperParams(HyperParamsBase):
         default=0.1,
         ge=0.0,
         description="Standard deviation of the Gaussian exploration noise, in NORMALISED action coordinates",
+    )
+    actor_preactivation_penalty: float = Field(
+        default=0.0,
+        ge=0.0,
+        description=(
+            "Coefficient lambda of an L2 penalty on the actor's PRE-tanh output, added to the actor loss as "
+            "lambda * mean(pre ** 2). NOT part of the original paper; 0.0 (the default) disables it."
+        ),
     )
     frame_stack: int = Field(
         default=0,
@@ -92,9 +105,13 @@ class DeterministicTanhActor(nn.Module):
         self.encoder = Encoder(observation_shape)
         self.head = nn.Linear(self.encoder.output_size, action_dimensions)
 
+    def pre_activation(self, observation: torch.Tensor) -> torch.Tensor:
+        """Return the head's output BEFORE the `tanh` squashing, shaped `(batch, d)`."""
+        return self.head(self.encoder(observation))
+
     def forward(self, observation: torch.Tensor) -> torch.Tensor:
         """Return the action in `[-1, 1]`, shaped `(batch, d)`."""
-        return torch.tanh(self.head(self.encoder(observation)))
+        return torch.tanh(self.pre_activation(observation))
 
 
 class DDPGModel(OffPolicyReplayModel[DDPGHyperParams]):
@@ -280,9 +297,18 @@ class DDPGModel(OffPolicyReplayModel[DDPGHyperParams]):
 
         The critic is frozen for the duration, so the actor's objective deposits no
         gradient on it, and the critic's optimizer is never stepped by it.
+
+        When `actor_preactivation_penalty` (lambda) is above zero, `lambda * mean(pre ** 2)`
+        is added to the loss, `pre` being the actor's output before `tanh`. This is NOT
+        part of the original paper; it stops `tanh` saturating, where its gradient
+        vanishes and the actor can never recover. At 0.0 the loss is exactly the paper's.
         """
+        penalty = self.get_hyperparameters().actor_preactivation_penalty
         with self._frozen_critic():
-            loss = -self._critic(observations, self._actor(observations)).mean()
+            pre = self._actor.pre_activation(observations)
+            loss = -self._critic(observations, torch.tanh(pre)).mean()
+            if penalty > 0.0:
+                loss = loss + penalty * pre.pow(2).mean()
             self._actor_optimizer.zero_grad(set_to_none=True)
             loss.backward()
             self._actor_optimizer.step()

@@ -51,6 +51,7 @@ def test_hyperparameter_defaults() -> None:
     assert defaults.step_modulo == 1
     assert defaults.learning_starts == 1000
     assert defaults.exploration_noise_std == 0.1
+    assert defaults.actor_preactivation_penalty == 0.0
     assert defaults.frame_stack == 0
     assert defaults.seed == 42
     assert "weight_decay" not in DDPGHyperParams.model_fields

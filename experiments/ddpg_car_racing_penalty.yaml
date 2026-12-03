@@ -1,0 +1,62 @@
+# DDPG on CarRacing-v3: diagnosis follow-up to `ddpg_car_racing.yaml`.
+#
+# The first run ended with a DEAD actor (measured, see specs/008-ddpg/spec.md):
+# pre-tanh activations of 17..103, so tanh'(pre) = 0, a constant corner action and
+# no way to recover. This plan adds the opt-in `actor_preactivation_penalty`
+# (L2 on the actor's pre-tanh output, NOT part of the original paper) to keep the
+# actor out of saturation.
+#
+# SHORT plan: 75 epochs x 1000 steps, 2 variants (penalty in [0.01, 0.1]),
+# ~1.5 h compute budget. Exploration noise is fixed at 0.1.
+# The bar is still the random-policy baseline of -34.37 (20 episodes, seeds
+# 1000-1019), measured in `specs/007-sac-continuous-control/spec.md`.
+#
+# Checkpoint size: four networks plus two optimizers on stacked 96x96x12 input,
+# roughly 100 MB. `save_every_n_epoch: 25` gives 3 rewrites.
+
+name: "ddpg_car_racing_penalty"
+
+environments:
+  - name: "CarRacing-v3"
+    hyperparameters:
+      # Box(3,) action space (steer/gas/brake), mandatory for DDPG.
+      - key: "continuous"
+        value: true
+      - key: "domain_randomize"
+        value: false
+      - key: "lap_complete_percent"
+        value: 0.95
+      - key: "max_episode_steps"
+        value: 1000
+
+models:
+  - name: "ddpg"
+    hyperparameters:
+      - key: "learning_starts"
+        value: 2000
+      - key: "batch_size"
+        value: 64
+      - key: "replay_buffer_size"
+        value: 20000
+      - key: "step_modulo"
+        value: 4
+      # Current frame plus the 3 preceding (counts PREVIOUS frames).
+      - key: "frame_stack"
+        value: 3
+      - key: "seed"
+        value: 42
+      - key: "actor_learning_rate"
+        value: 0.0001
+      - key: "critic_learning_rate"
+        value: 0.001
+      - key: "exploration_noise_std"
+        value: 0.1
+      - key: "actor_preactivation_penalty"
+        value: [0.01, 0.1]
+      - key: "tau"
+        value: 0.005
+
+learn_max_epoch: 75
+test_epoch: 20
+save_every_n_epoch: 25
+base_output_dir: "outputs"
