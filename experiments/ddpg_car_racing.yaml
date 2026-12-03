@@ -7,8 +7,13 @@
 # -34.37 (20 episodes, seeds 1000-1019), measured in
 # `specs/007-sac-continuous-control/spec.md`.
 #
-# Grid (2 x 2 = 4 variants, list values expand to a cartesian product):
-# exploration_noise_std x tau. Everything else is fixed.
+# Grid (2 variants, list values expand to a cartesian product):
+# exploration_noise_std in [0.1, 0.3]. Everything else is fixed, tau included.
+#
+# Budget note: a first launch with a 2 x 2 grid (noise x tau) was measured at
+# ~27 s per epoch (about 23 min per 50 epochs), i.e. ~4.6 h for four variants of
+# 150 epochs, over the 3 h budget. The grid was cut to the two noise levels
+# (~2.3 h). tau = 0.02 was dropped, not run.
 #
 # Checkpoint size: a DDPG checkpoint holds four networks (actor, critic and
 # their two target copies) plus two optimizers on stacked 96x96x12 input,
@@ -52,7 +57,7 @@ models:
       - key: "exploration_noise_std"
         value: [0.1, 0.3]
       - key: "tau"
-        value: [0.005, 0.02]
+        value: 0.005
 
 learn_max_epoch: 150
 test_epoch: 20

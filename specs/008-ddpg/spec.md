@@ -59,5 +59,62 @@ model is discovered from `src/hercule/models/ddpg/`.
 
 ## Measured results
 
-TODO: filled in by the orchestrator after the SC-005 run (per-variant mean test reward, run
-duration, measured checkpoint size).
+**SC-005: recorded, and the result is negative. DDPG on CarRacing-v3 ended WORSE than the
+random-policy baseline (-34.37) in this fast plan. No bar was lowered and none is claimed.**
+
+Run: `uv run hercule learn experiments/ddpg_car_racing.yaml`, 150 epochs x up to 1000 steps,
+20 test episodes per variant, seed 42, `learning_starts` 2000, `step_modulo` 4, `batch_size` 64,
+`replay_buffer_size` 20000, `frame_stack` 3, actor/critic learning rate 1e-4 / 1e-3, tau 0.005.
+
+| `exploration_noise_std` | Epochs | Mean test reward (20 eps) | Test min / max | Random baseline |
+|---|---|---|---|---|
+| 0.1 | 150 | **-93.34** | -93.99 / -92.62 | -34.37 |
+| 0.3 | 150 | **-92.93** | -94.30 / -89.32 | -34.37 |
+
+Mean learning-phase reward per block of 25 epochs (epochs 0-24, 25-49, ...):
+
+- noise 0.1: -51.4, -25.4, -84.8, -92.7, -91.5, -92.2
+- noise 0.3: -47.4, -78.9, -79.1, -79.3, -79.2, -78.4
+
+The first blocks are dominated by the uniform-random warmup and early policy, which sit near the
+random baseline; the curves then degrade and stay flat at about -92 / -79. Every test episode
+runs the full 1000 steps (truncated, never terminated).
+
+Cost and size: measured about 22.9 min per 50 epochs (about 27 s per epoch) on this machine, so
+the planned 2 x 2 grid (4 variants, noise x tau) would have taken about 4.6 h and was cut to the
+two noise levels (about 2.3 h of training); `tau = 0.02` was NOT run. The `exploration_noise_std
+= 0.1` variant was interrupted at its epoch-100 checkpoint and resumed from it, so its last 50
+epochs restarted with an EMPTY replay buffer (documented behaviour of resumed off-policy runs).
+Each `model.json` is 96,444,967 bytes (about 96 MB).
+
+Report: `uv run hercule report outputs/ddpg_car_racing` produced `comparative_report.{py,ipynb,html}`
+under `outputs/ddpg_car_racing/CarRacing-v3/<env signature>/` (git-ignored; PDF skipped, no
+browser print available).
+
+## Diagnosis (hypotheses only, NOT tested)
+
+The test rewards sit at about -93 with a spread under 2 across 20 episodes. Over 1000 steps the
+per-frame penalty alone is -0.1 per step (-100), so the car collects almost no track-tile reward:
+this looks like a near-constant action policy (for example a saturated actor stuck at one output
+or a car that barely moves), not a noisy but moving policy. Candidate causes, none verified:
+
+1. **Too little learning.** 150 epochs with `learning_starts` 2000 steps and `step_modulo` 4 is
+   about 37k gradient steps at batch 64; DDPG on pixels may need far more, and the actor learning
+   rate (1e-4) was too slow on Pendulum (see below) so it may be too slow here too.
+2. **Tanh saturation / collapse.** Without reward normalisation or an action penalty the critic's
+   gradient can push the actor's pre-activations into the saturated region of `tanh`, after which
+   the actor gradient vanishes and the policy outputs a fixed action.
+3. **Reward scale.** CarRacing rewards are not normalised; large early value errors can destabilise
+   the critic, and the degradation after epoch 25-60 is consistent with that.
+4. **Exploration.** Gaussian noise of 0.1 or 0.3 in normalised space on a 3-dimensional action
+   with a gas/brake floor at 0 may explore poorly compared with the uniform warmup.
+5. **Resume artefact (variant 0.1 only).** The last 50 epochs restarted with an empty replay
+   buffer; this cannot explain the degradation seen before epoch 100 or in the other variant.
+
+Related, measured elsewhere in this feature: on `Pendulum-v1` the default actor learning rate
+1e-4 failed the -200 bar (mean about -262 / -944 depending on thread count) and the bar was met
+with `actor_learning_rate` 3e-4 (about -142 at 300 epochs in a tuning run). This points at the
+default actor learning rate being too small, but was not tried on CarRacing.
+
+Next steps if this is pursued (out of scope here): a longer run, higher actor learning rate,
+reward scaling, and logging the actor's raw output to confirm or reject saturation.

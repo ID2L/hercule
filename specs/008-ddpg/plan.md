@@ -38,5 +38,6 @@ The CarRacing experiment (SC-005) is a recorded run, not a test: a YAML trains a
 
 ## Experiment
 
-`experiments/ddpg_car_racing.yaml`: fast plan, 2x2 grid (`exploration_noise_std` x `tau`),
-150 epochs, 20 test episodes. Not a convergence claim.
+`experiments/ddpg_car_racing.yaml`: fast plan, 2 variants over
+`exploration_noise_std` in {0.1, 0.3} (a 2x2 grid with `tau` was planned, then cut: measured
+~27 s/epoch made four variants ~4.6 h), 150 epochs, 20 test episodes. Not a convergence claim.
