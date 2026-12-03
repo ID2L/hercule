@@ -26,7 +26,7 @@ def test_registry_returns_exactly_the_concrete_models() -> None:
     """
     available = get_available_models()
 
-    assert set(available.keys()) == {"deep_q_learning", "dummy", "sac", "simple_q_learning", "simple_sarsa"}
+    assert set(available.keys()) == {"ddpg", "deep_q_learning", "dummy", "sac", "simple_q_learning", "simple_sarsa"}
     for abstract in ("tdmodel", "offpolicyreplaymodel", "continuousactorcriticmodel"):
         assert abstract not in available
 
@@ -74,5 +74,5 @@ def test_create_model_error_names_available_models() -> None:
         create_model("not_a_real_model")
 
     message = str(exc_info.value)
-    for name in ("deep_q_learning", "dummy", "sac", "simple_q_learning", "simple_sarsa"):
+    for name in ("ddpg", "deep_q_learning", "dummy", "sac", "simple_q_learning", "simple_sarsa"):
         assert name in message
