@@ -13,7 +13,6 @@ from gymnasium.envs.registration import load_env_creator, registry
 from pydantic import BaseModel
 
 from hercule.config import ActionDiscretizationConfig, EnvironmentConfig, HerculeConfig, ParameterValue
-from hercule.environnements.wrappers import DiscretizeActionWrapper
 
 # Registering the oracle is an import side effect, and it has to be: placing
 # `oracle.py` under this package does NOT execute it, so without this import its
@@ -21,6 +20,7 @@ from hercule.environnements.wrappers import DiscretizeActionWrapper
 # fresh process. Everything that reaches an environment goes through this package,
 # so this is the one import that guarantees the registration is in place.
 from hercule.environnements.oracle import register as _register_oracle
+from hercule.environnements.wrappers import DiscretizeActionWrapper
 
 
 logger = logging.getLogger(__name__)
