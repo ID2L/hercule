@@ -1,0 +1,65 @@
+# DDPG on CarRacing-v3 (Box2D, pixel observations, continuous control).
+#
+# FAST PLAN, not a convergence claim. The budget (150 epochs x 1000 steps, 4
+# variants) was decided to fit a few hours of wall-clock; it is far shorter than
+# the 700-epoch SAC run in `sac_car_racing.yaml`. The result is RECORDED, not
+# judged against a bar. The reference point is the random-policy baseline of
+# -34.37 (20 episodes, seeds 1000-1019), measured in
+# `specs/007-sac-continuous-control/spec.md`.
+#
+# Grid (2 variants, list values expand to a cartesian product):
+# exploration_noise_std in [0.1, 0.3]. Everything else is fixed, tau included.
+#
+# Budget note: a first launch with a 2 x 2 grid (noise x tau) was measured at
+# ~27 s per epoch (about 23 min per 50 epochs), i.e. ~4.6 h for four variants of
+# 150 epochs, over the 3 h budget. The grid was cut to the two noise levels
+# (~2.3 h). tau = 0.02 was dropped, not run.
+#
+# Checkpoint size: a DDPG checkpoint holds four networks (actor, critic and
+# their two target copies) plus two optimizers on stacked 96x96x12 input,
+# roughly 100 MB, to be measured. `save_every_n_epoch: 50` gives 3 rewrites.
+
+name: "ddpg_car_racing"
+
+environments:
+  - name: "CarRacing-v3"
+    hyperparameters:
+      # Box(3,) action space (steer/gas/brake), mandatory for DDPG.
+      - key: "continuous"
+        value: true
+      - key: "domain_randomize"
+        value: false
+      - key: "lap_complete_percent"
+        value: 0.95
+      - key: "max_episode_steps"
+        value: 1000
+
+models:
+  - name: "ddpg"
+    hyperparameters:
+      - key: "learning_starts"
+        value: 2000
+      - key: "batch_size"
+        value: 64
+      - key: "replay_buffer_size"
+        value: 20000
+      - key: "step_modulo"
+        value: 4
+      # Current frame plus the 3 preceding (counts PREVIOUS frames).
+      - key: "frame_stack"
+        value: 3
+      - key: "seed"
+        value: 42
+      - key: "actor_learning_rate"
+        value: 0.0001
+      - key: "critic_learning_rate"
+        value: 0.001
+      - key: "exploration_noise_std"
+        value: [0.1, 0.3]
+      - key: "tau"
+        value: 0.005
+
+learn_max_epoch: 150
+test_epoch: 20
+save_every_n_epoch: 50
+base_output_dir: "outputs"

@@ -104,6 +104,9 @@ Current hierarchy:
   `supported_spaces = {(DISCRETE, DISCRETE)}` on `TDModel`, which both subclasses inherit.
 - `deep_q_learning/` — DQN (PyTorch): `QNetwork` picks MLP for 1-D observations / CNN for 3-D, plus
   `ExperienceReplayBuffer`.
+- `ddpg/` — DDPG (PyTorch, Box observations and Box actions): subclasses `off_policy.OffPolicyReplayModel`
+  directly with ONE critic (`ContinuousCritic`) plus delayed copies of actor and critic; the policy works in
+  normalised `[-1, 1]` space and is rescaled only at `env.step` via `to_env_action`. No Root Class API change.
 - `dummy/` — random baseline, works on any space.
 
 ### Adding a model
