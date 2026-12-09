@@ -2,7 +2,6 @@
 
 import logging
 import random
-from collections import deque
 from typing import TYPE_CHECKING, ClassVar, cast
 
 import gymnasium as gym
@@ -13,12 +12,13 @@ import torch.optim as optim
 from pydantic import Field, PrivateAttr
 
 from hercule.config import HyperParameter, HyperParamsBase, ParameterValue
-from hercule.environnements.spaces_checker import check_space_is_discrete
-from hercule.models import RLModel
-from hercule.models.epoch_result import EpochResult
+from hercule.environnements.spaces_checker import SpaceKind, check_space_is_discrete
+from hercule.models.off_policy import Encoder, OffPolicyReplayModel
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
     from gymnasium.spaces import Discrete
 else:
     Discrete = object  # Placeholder for runtime
@@ -40,80 +40,45 @@ class DeepQLearningModelHyperParams(HyperParamsBase):
     step_modulo: int = Field(
         default=1, description="Number of steps before performing experience replay (default: 1, every step)"
     )
+    target_update_frequency: int = Field(
+        default=1000, description="Number of steps between two target-network synchronisations"
+    )
+    frame_stack: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Number of PREVIOUS observations concatenated to the current one "
+            "(0 = current frame only; 3 = current plus the 3 preceding, i.e. 4 frames). "
+            "Note this counts previous frames, unlike gymnasium's FrameStackObservation "
+            "and Stable-Baselines3, whose parameter is the total count."
+        ),
+    )
     weight_decay: float = Field(default=0.0, description="Weight decay (L2 regularization) for optimizer")
     seed: int = Field(default=42, description="Random seed")
 
 
 class QNetwork(nn.Module):
     """
-    Deep Q-Network architecture.
+    Deep Q-Network: a shared `Encoder` followed by one linear head per action.
 
-    Standard CNN architecture for processing observations and outputting Q-values for each action.
+    The split is at the LAST layer and nowhere else, because the order in which
+    parameterised modules are constructed is observable behaviour: the encoder's
+    layers are created first and the head second, which is exactly the sequence
+    this project's stored checkpoints were initialised under. Moving the split, or
+    building either part lazily, changes the weights a given seed produces.
     """
 
     def __init__(self, observation_shape: tuple, num_actions: int) -> None:
         """
-        Initialize the Q-Network.
-
         Args:
-            observation_shape: Shape of the observation space (e.g., (4,) for CartPole, (84, 84, 4) for Atari)
-            num_actions: Number of possible actions
+            observation_shape: Stacked observation shape, e.g. `(4,)` or `(96, 96, 12)`.
+            num_actions: Size of the discrete action space.
         """
         super().__init__()
-        self.observation_shape = observation_shape
+        self.observation_shape = tuple(observation_shape)
         self.num_actions = num_actions
-
-        # Determine if input is image-like (3D) or vector-like (1D)
-        if len(observation_shape) == 1:
-            # Vector input (e.g., CartPole)
-            self._build_mlp(observation_shape[0], num_actions)
-        elif len(observation_shape) == 3:
-            # Image input (e.g., Atari)
-            self._build_cnn(observation_shape, num_actions)
-        else:
-            # Flatten and use MLP for other cases
-            input_size = int(np.prod(observation_shape))
-            self._build_mlp(input_size, num_actions)
-
-    def _build_mlp(self, input_size: int, num_actions: int) -> None:
-        """Build a Multi-Layer Perceptron for vector inputs."""
-        self.network = nn.Sequential(
-            nn.Linear(input_size, 128),
-            nn.ReLU(),
-            nn.Linear(128, 128),
-            nn.ReLU(),
-            nn.Linear(128, num_actions),
-        )
-
-    def _build_cnn(self, observation_shape: tuple, num_actions: int) -> None:
-        """Build a Convolutional Neural Network for image inputs."""
-        # Standard CNN architecture from the DQN paper
-        # Calculate the size of the flattened feature map
-        # This is a placeholder - in practice, you'd calculate this based on input size
-        # For now, we'll use a dynamic calculation
-        self.conv_layers = nn.Sequential(
-            nn.Conv2d(observation_shape[2], 32, kernel_size=8, stride=4),
-            nn.ReLU(),
-            nn.Conv2d(32, 64, kernel_size=4, stride=2),
-            nn.ReLU(),
-            nn.Conv2d(64, 64, kernel_size=3, stride=1),
-            nn.ReLU(),
-        )
-        # Calculate the size of the flattened feature map
-        # Create a dummy input to determine the size
-        with torch.no_grad():
-            dummy_input = torch.zeros(1, observation_shape[2], observation_shape[0], observation_shape[1])
-            conv_output = self.conv_layers(dummy_input)
-            flattened_size = int(np.prod(conv_output.shape[1:]))
-
-        self.fc_layers = nn.Sequential(
-            nn.Flatten(),
-            nn.Linear(flattened_size, 512),
-            nn.ReLU(),
-            nn.Linear(512, num_actions),
-        )
-
-        self.network = nn.Sequential(self.conv_layers, self.fc_layers)
+        self.encoder = Encoder(self.observation_shape)
+        self.head = nn.Linear(self.encoder.output_size, num_actions)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -125,62 +90,10 @@ class QNetwork(nn.Module):
         Returns:
             Q-values for each action (batch_size, num_actions)
         """
-        # Ensure input has correct shape
-        if len(self.observation_shape) == 3 and x.dim() == 4:
-            # Image input: if shape is (batch, H, W, C), convert to (batch, C, H, W)
-            if x.shape[1] == self.observation_shape[0] and x.shape[3] == self.observation_shape[2]:
-                x = x.permute(0, 3, 1, 2)
-        return self.network(x)
+        return self.head(self.encoder(x))
 
 
-class ExperienceReplayBuffer:
-    """
-    Experience replay buffer for storing and sampling transitions.
-
-    Stores tuples of (state, action, reward, next_state, done) for experience replay.
-    """
-
-    def __init__(self, capacity: int) -> None:
-        """
-        Initialize the experience replay buffer.
-
-        Args:
-            capacity: Maximum number of transitions to store
-        """
-        self.buffer: deque = deque(maxlen=capacity)
-        self.capacity = capacity
-
-    def push(self, state: np.ndarray, action: int, reward: float, next_state: np.ndarray, done: bool) -> None:
-        """
-        Add a transition to the buffer.
-
-        Args:
-            state: Current state
-            action: Action taken
-            reward: Reward received
-            next_state: Next state reached
-            done: Whether the episode terminated
-        """
-        self.buffer.append((state, action, reward, next_state, done))
-
-    def sample(self, batch_size: int) -> list[tuple[np.ndarray, int, float, np.ndarray, bool]]:
-        """
-        Sample a batch of transitions from the buffer.
-
-        Args:
-            batch_size: Number of transitions to sample
-
-        Returns:
-            List of (state, action, reward, next_state, done) tuples
-        """
-        return random.sample(self.buffer, min(batch_size, len(self.buffer)))
-
-    def __len__(self) -> int:
-        """Return the current size of the buffer."""
-        return len(self.buffer)
-
-
-class DeepQLearningModel(RLModel[DeepQLearningModelHyperParams]):
+class DeepQLearningModel(OffPolicyReplayModel[DeepQLearningModelHyperParams]):
     """
     Deep Q-Learning (DQN) implementation.
 
@@ -194,22 +107,35 @@ class DeepQLearningModel(RLModel[DeepQLearningModelHyperParams]):
     # Type-safe hyperparameters class
     hyperparams_class: ClassVar[type[HyperParamsBase]] = DeepQLearningModelHyperParams
 
-    # Private attributes (not Pydantic fields, use PrivateAttr to avoid validation)
+    # DQN needs a discrete action space (it outputs one Q-value per action) but
+    # tolerates either a Box or a Discrete observation space (a vector/image, or a
+    # tabular index like FrozenLake's).
+    supported_spaces: ClassVar[frozenset[tuple[SpaceKind, SpaceKind]]] = frozenset(
+        {(SpaceKind.BOX, SpaceKind.DISCRETE), (SpaceKind.DISCRETE, SpaceKind.DISCRETE)}
+    )
+
+    # Old attribute path -> new attribute path, applied when reading a checkpoint
+    # written before `QNetwork` was split into an encoder and a head. The two
+    # branches are NOT jointly applicable and the branch is selected first: on an
+    # image checkpoint `network.0.0.weight` matches the vector prefix `network.0.`
+    # as well as the image alias rule, and on a vector checkpoint `network.0.weight`
+    # matches both too, so no flat application order is correct for both.
+    _VECTOR_KEY_MIGRATION: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("network.0.", "encoder.layers.0."),
+        ("network.2.", "encoder.layers.2."),
+        ("network.4.", "head."),
+    )
+    _IMAGE_KEY_MIGRATION: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("conv_layers.0.", "encoder.layers.0."),
+        ("conv_layers.2.", "encoder.layers.2."),
+        ("conv_layers.4.", "encoder.layers.4."),
+        ("fc_layers.1.", "encoder.layers.7."),
+        ("fc_layers.3.", "head."),
+    )
+
     _q_network: QNetwork | None = PrivateAttr(default=None)
     _target_network: QNetwork | None = PrivateAttr(default=None)
     _optimizer: optim.Optimizer | None = PrivateAttr(default=None)
-    _replay_buffer: ExperienceReplayBuffer | None = PrivateAttr(default=None)
-    _action_space: Discrete | None = PrivateAttr(default=None)
-    _observation_space: gym.Space | None = PrivateAttr(default=None)
-    _device: torch.device = PrivateAttr(default_factory=lambda: torch.device("cpu"))
-    _step_count: int = PrivateAttr(default=0)
-    _epoch_count: int = PrivateAttr(default=0)
-
-    def __init__(self) -> None:
-        """Initialize the Deep Q-Learning model."""
-        super().__init__()
-        # Set PyTorch random seed
-        torch.manual_seed(42)
 
     def configure(self, env: gym.Env, hyperparameters: dict[str, ParameterValue]) -> bool:
         """
@@ -221,295 +147,229 @@ class DeepQLearningModel(RLModel[DeepQLearningModelHyperParams]):
 
         Returns:
             True if configuration successful, False otherwise
-
-        Raises:
-            ValueError: If environment does not have discrete action space
         """
-        # Validate environment has discrete action space
         if not check_space_is_discrete(env.action_space):
             logger.error(f"Deep Q-Learning requires discrete action space, got {type(env.action_space)}")
             return False
 
-        # Configure base class (this will merge with defaults and store in self.hyperparameters)
-        super().configure(env, hyperparameters)
+        if not super().configure(env, hyperparameters):
+            return False
 
-        # Store environment spaces
-        self._action_space = cast("Discrete", env.action_space)
-        self._observation_space = env.observation_space
-
-        # Get typed hyperparameters
         typed_params = self.get_hyperparameters()
+        logger.info(
+            f"'{self.model_name}' configured for environment with "
+            f"discrete action space ({cast('Discrete', env.action_space).n} actions) and "
+            f"observation shape {self._q_network.observation_shape} "
+            f"(frame_stack={typed_params.frame_stack})"
+        )
+        return True
 
-        # Get observation shape
-        if hasattr(self._observation_space, "shape"):
-            observation_shape = self._observation_space.shape
-        else:
-            # For discrete observation space, convert to shape
-            if isinstance(self._observation_space, gym.spaces.Discrete):
-                observation_shape = (1,)
-            else:
-                # Try to get shape from space attributes
-                observation_shape = getattr(self._observation_space, "shape", (1,))
+    # --------------------------------------------------------------------- hooks
 
-        num_actions = self._action_space.n
+    def _build_networks(self) -> None:
+        """Build the online network, then the target network, then align them.
 
-        # Initialize Q-network and target network
-        self._q_network = QNetwork(observation_shape, num_actions)
-        self._target_network = QNetwork(observation_shape, num_actions)
+        The target network is CONSTRUCTED rather than copied. That is not an
+        oversight: its constructor consumes a second full sequence of torch RNG
+        draws, and although the weights it produces are immediately overwritten,
+        the RNG state afterwards is not -- and that state is checkpointed. A copy
+        here would leave every fresh run identical and every resumed run different.
+        """
+        num_actions = int(cast("Discrete", self._action_space).n)
+        self._q_network = QNetwork(self._stacked_observation_shape, num_actions)
+        self._target_network = QNetwork(self._stacked_observation_shape, num_actions)
         self._target_network.load_state_dict(self._q_network.state_dict())
         self._target_network.eval()  # Target network is always in eval mode
 
-        # Initialize optimizer
+    def _build_optimizers(self) -> None:
+        """Create the optimizer over the current network parameters."""
+        typed_params = self.get_hyperparameters()
         self._optimizer = optim.Adam(
             self._q_network.parameters(), lr=typed_params.learning_rate, weight_decay=typed_params.weight_decay
         )
 
-        # Initialize experience replay buffer
-        self._replay_buffer = ExperienceReplayBuffer(typed_params.replay_buffer_size)
-
-        # Reset counters
-        self._step_count = 0
-        self._epoch_count = 0
-
-        logger.info(
-            f"'{self.model_name}' configured for environment with "
-            f"discrete action space ({num_actions} actions) and "
-            f"observation shape {observation_shape}"
-        )
-        return True
-
-    def act(self, observation: np.ndarray | int, training: bool = False) -> int:
+    def _select_action(self, observation: np.ndarray | int, training: bool) -> tuple[int, int]:
         """
-        Select an action given an observation using epsilon-greedy policy.
+        Epsilon-greedy selection.
 
-        Args:
-            observation: Environment observation
-            training: Whether the model is in training mode
-
-        Returns:
-            Selected action index
+        DQN's own action coordinates ARE the environment's -- an index into a
+        discrete space -- so both halves of the returned pair are the same value.
 
         Raises:
-            ValueError: If model is not configured
+            ValueError: If the model is not configured.
         """
         if self._q_network is None or self._action_space is None:
             msg = "Model not configured. Call configure() first."
             raise ValueError(msg)
 
-        # Convert observation to numpy array if needed
-        if isinstance(observation, int):
-            obs_array = np.array([observation], dtype=np.float32)
-        else:
-            obs_array = np.array(observation, dtype=np.float32)
-            # Ensure correct shape
-            if obs_array.ndim == 0:
-                obs_array = obs_array.reshape(1)
+        # The observation is already stacked when it comes from run_epoch/predict;
+        # rescaling onto the observation space's range happens here, at the single
+        # point where a tensor is built.
+        obs_tensor_source = self._to_frame(observation)
 
-        # Get epsilon from hyperparameters
         typed_params = self.get_hyperparameters()
         epsilon = typed_params.epsilon if training else 0.0  # No exploration during evaluation
 
-        # Epsilon-greedy action selection
         if training and random.random() < epsilon:
-            # Explore: choose random action
-            return random.randint(0, self._action_space.n - 1)
-        else:
-            # Exploit: choose best action according to Q-network
-            self._q_network.eval()
-            with torch.no_grad():
-                obs_tensor = torch.FloatTensor(obs_array).unsqueeze(0).to(self._device)
-                q_values = self._q_network(obs_tensor)
-                action = q_values.argmax().item()
-            self._q_network.train()
-            return action
+            action = random.randint(0, int(cast("Discrete", self._action_space).n) - 1)
+            return action, action
 
-    def run_epoch(self, train_mode: bool = False) -> EpochResult:
+        self._q_network.eval()
+        with torch.no_grad():
+            obs_tensor = self._as_network_input(obs_tensor_source).unsqueeze(0)
+            action = int(self._q_network(obs_tensor).argmax().item())
+        self._q_network.train()
+        return action, action
+
+    def _on_training_step(self) -> None:
+        """Decay epsilon, once per environment step on the training path.
+
+        Written back to BOTH representations: the typed hyperparameters the
+        algorithm reads, and the generic list that gets serialised and signed.
         """
-        Run a single epoch/episode using Deep Q-Learning.
+        typed_params = self.get_hyperparameters()
+        typed_params.epsilon = max(typed_params.epsilon_min, typed_params.epsilon * (1 - typed_params.epsilon_decay))
+        self.hyperparameters = [HyperParameter(key=k, value=v) for k, v in typed_params.to_dict().items()]
 
-        Args:
-            train_mode: Whether to update the model during the episode
+    def _target_pairs(self) -> "Iterable[tuple[nn.Module, nn.Module]]":
+        """The one pair DQN keeps: the online network and its delayed copy."""
+        if self._q_network is None or self._target_network is None:
+            return ()
+        return ((self._q_network, self._target_network),)
 
-        Returns:
-            EpochResult containing episode statistics
+    def _target_sync_interval(self) -> int | None:
+        """Environment steps between hard copies.
+
+        Deliberately a number of ENVIRONMENT steps, never gradient steps: copying
+        the weights after every update would make the bootstrap target come from
+        the current weights, which is exactly having no target network at all.
         """
-        env = self.check_environment_or_raise()
+        return int(self.get_hyperparameters().target_update_frequency)
 
-        observation, _ = env.reset()
-        episode_reward = 0.0
-        episode_length = 0
-        done = False
+    def _networks(self) -> "Mapping[str, nn.Module]":
+        """Both networks, under the names every stored checkpoint already uses."""
+        if self._q_network is None or self._target_network is None:
+            return {}
+        return {"online": self._q_network, "target": self._target_network}
 
-        # Convert initial observation
-        if isinstance(observation, int):
-            obs = np.array([observation], dtype=np.float32)
-        else:
-            obs = np.array(observation, dtype=np.float32)
-            # Ensure correct shape
-            if obs.ndim == 0:
-                obs = obs.reshape(1)
+    def _optimizers(self) -> "Mapping[str, optim.Optimizer]":
+        """The single optimizer."""
+        return {} if self._optimizer is None else {"main": self._optimizer}
 
-        while not done:
-            action = self.act(obs, training=train_mode)
-            next_observation, reward, terminated, truncated, _ = env.step(action)
-            done = terminated or truncated
-            episode_reward += float(reward)
-            episode_length += 1
-
-            if train_mode:
-                # Convert next observation
-                if isinstance(next_observation, int):
-                    next_obs = np.array([next_observation], dtype=np.float32)
-                else:
-                    next_obs = np.array(next_observation, dtype=np.float32)
-                    # Ensure correct shape
-                    if next_obs.ndim == 0:
-                        next_obs = next_obs.reshape(1)
-
-                # Store transition in replay buffer
-                if self._replay_buffer is not None:
-                    self._replay_buffer.push(obs.copy(), action, float(reward), next_obs.copy(), done)
-
-                # Update epsilon (decay) - done per step during training
-                typed_params = self.get_hyperparameters()
-                current_epsilon = typed_params.epsilon
-                epsilon_decay = typed_params.epsilon_decay
-                epsilon_min = typed_params.epsilon_min
-                new_epsilon = max(epsilon_min, current_epsilon * (1 - epsilon_decay))
-                typed_params.epsilon = new_epsilon
-                # Update self.hyperparameters list to reflect the change
-                self.hyperparameters = [HyperParameter(key=k, value=v) for k, v in typed_params.to_dict().items()]
-
-                self._step_count += 1
-
-                obs = next_obs
-            else:
-                if isinstance(next_observation, int):
-                    obs = np.array([next_observation], dtype=np.float32)
-                else:
-                    obs = np.array(next_observation, dtype=np.float32)
-                    # Ensure correct shape
-                    if obs.ndim == 0:
-                        obs = obs.reshape(1)
-
-        if train_mode:
-            typed_params = self.get_hyperparameters()
-
-            # Perform experience replay every step_modulo steps
-            # (default: every step, as per the 2013 paper)
-            if (
-                self._step_count % typed_params.step_modulo == 0
-                and self._replay_buffer is not None
-                and len(self._replay_buffer) >= typed_params.batch_size
-            ):
-                # Perform one training step with experience replay
-                self._train_step()
-
-                # Update target network after each replay (every step_modulo steps)
-                if self._target_network is not None and self._q_network is not None:
-                    self._target_network.load_state_dict(self._q_network.state_dict())
-
-            self._epoch_count += 1
-
-        return EpochResult(
-            reward=float(episode_reward),
-            steps_number=episode_length,
-            final_state="truncated" if truncated else "terminated",
-        )
-
-    def _train_step(self) -> None:
-        """Perform one training step using experience replay."""
-        if (
-            self._q_network is None
-            or self._target_network is None
-            or self._optimizer is None
-            or self._replay_buffer is None
-        ):
+    def _update(self, batch: list) -> None:
+        """One gradient step on a sampled batch."""
+        if self._q_network is None or self._target_network is None or self._optimizer is None:
             return
 
         typed_params = self.get_hyperparameters()
 
-        # Sample batch from replay buffer
-        batch = self._replay_buffer.sample(typed_params.batch_size)
+        # States are stored in their native dtype (uint8 for image observations) and
+        # rescaled here, so the buffer stays compact and the network still sees
+        # values in [0, 1].
+        states = self._as_network_input(np.array([s for s, _, _, _, _, _ in batch]))
+        actions = torch.LongTensor([a for _, a, _, _, _, _ in batch]).to(self._device)
+        rewards = torch.FloatTensor([r for _, _, r, _, _, _ in batch]).to(self._device)
+        next_states = self._as_network_input(np.array([ns for _, _, _, ns, _, _ in batch]))
+        # The mask is built from `terminated` ALONE, never `truncated`: a time-limit
+        # truncation is not an MDP terminal state, so its successor state still has
+        # value and must keep contributing the bootstrap term `gamma * V(s')`.
+        terminateds = torch.BoolTensor([t for _, _, _, _, t, _ in batch]).to(self._device)
 
-        # Convert batch to tensors
-        states = torch.FloatTensor(np.array([s for s, _, _, _, _ in batch])).to(self._device)
-        actions = torch.LongTensor([a for _, a, _, _, _ in batch]).to(self._device)
-        rewards = torch.FloatTensor([r for _, _, r, _, _ in batch]).to(self._device)
-        next_states = torch.FloatTensor(np.array([ns for _, _, _, ns, _ in batch])).to(self._device)
-        dones = torch.BoolTensor([d for _, _, _, _, d in batch]).to(self._device)
-
-        # Compute current Q-values
         current_q_values = self._q_network(states).gather(1, actions.unsqueeze(1)).squeeze(1)
 
-        # Compute target Q-values using target network
         with torch.no_grad():
             next_q_values = self._target_network(next_states).max(1)[0]
-            target_q_values = rewards + (typed_params.discount_factor * next_q_values * ~dones)
+            target_q_values = rewards + (typed_params.discount_factor * next_q_values * ~terminateds)
 
-        # Compute loss
         loss = nn.MSELoss()(current_q_values, target_q_values)
 
-        # Optimize
         self._optimizer.zero_grad()
         loss.backward()
         self._optimizer.step()
 
-    def _export(self) -> dict:
+    # ---------------------------------------------------------------- checkpoint
+
+    def _extra_state(self) -> dict:
+        """The decayed epsilon, plus the two values the network's shape depends on.
+
+        `frame_stack` and `observation_shape` travel with the weights because
+        `hercule play` configures with DEFAULT hyperparameters: without them it
+        would build a network of the wrong shape and fail to load a stacked model.
         """
-        Export Deep Q-Learning model data for serialization.
-
-        Returns:
-            Dictionary containing model data ready for JSON serialization
-        """
-        if self._q_network is None:
-            return {}
-
-        # Save network state dict
-        state_dict = self._q_network.state_dict()
-        # Convert tensors to lists for JSON serialization
-        # Handle both single tensors and nested structures
-        serialized_state_dict = {}
-        for k, v in state_dict.items():
-            if isinstance(v, torch.Tensor):
-                serialized_state_dict[k] = v.cpu().tolist()
-            else:
-                serialized_state_dict[k] = v
-
+        typed_params = self.get_hyperparameters()
         return {
-            "q_network_state_dict": serialized_state_dict,
-            "epoch_count": self._epoch_count,
-            "step_count": self._step_count,
+            "epsilon": typed_params.epsilon,
+            "frame_stack": typed_params.frame_stack,
+            "observation_shape": list(self._q_network.observation_shape) if self._q_network else [],
         }
 
-    def _import(self, model_data: dict) -> None:
+    def _load_extra_state(self, model_data: dict) -> None:
+        """Restore epsilon, and rebuild the networks if the stack depth differs.
+
+        The rebuild must happen BEFORE any weights are loaded, which is why the
+        ancestor calls this first.
         """
-        Import Deep Q-Learning model data from serialized format.
+        saved_stack = model_data.get("frame_stack")
+        if saved_stack is not None and self._observation_space is not None:
+            typed_params = self.get_hyperparameters()
+            if int(saved_stack) != typed_params.frame_stack:
+                logger.info(
+                    f"Saved model was trained with frame_stack={saved_stack}, "
+                    f"rebuilding networks (was {typed_params.frame_stack})"
+                )
+                typed_params.frame_stack = int(saved_stack)
+                self.hyperparameters = [HyperParameter(key=k, value=v) for k, v in typed_params.to_dict().items()]
+                self._rebuild_from_spaces()
 
-        Args:
-            model_data: Dictionary containing model data from JSON
+        if "epsilon" in model_data:
+            typed_params = self.get_hyperparameters()
+            typed_params.epsilon = model_data["epsilon"]
+            self.hyperparameters = [HyperParameter(key=k, value=v) for k, v in typed_params.to_dict().items()]
+
+    def _migrate_parameter_keys(self, state_dict: dict, network: str) -> dict:
         """
-        if "q_network_state_dict" in model_data and self._q_network is not None:
-            # Convert lists back to tensors
-            state_dict = {}
-            for k, v in model_data["q_network_state_dict"].items():
-                if isinstance(v, list):
-                    # Handle nested lists (for multi-dimensional tensors)
-                    state_dict[k] = torch.tensor(v, dtype=torch.float32)
-                else:
-                    state_dict[k] = v
+        Rename pre-split attribute paths onto the encoder/head layout.
 
-            self._q_network.load_state_dict(state_dict)
-            # Also update target network
-            if self._target_network is not None:
-                self._target_network.load_state_dict(state_dict)
+        The branch is selected first, from the payload's own keys, and only that
+        branch's rules are applied. `conv_layers.` exists on the convolutional path
+        and nowhere else, so the test is exact and reads a key the migration never
+        writes.
 
-        if "epoch_count" in model_data:
-            self._epoch_count = model_data["epoch_count"]
-        if "step_count" in model_data:
-            self._step_count = model_data["step_count"]
+        On the image branch the old `state_dict` carries every parameter TWICE --
+        once under `conv_layers.*`/`fc_layers.*` and again under `network.*`,
+        because `self.network = nn.Sequential(self.conv_layers, self.fc_layers)`
+        registered them a second time. The aliases are dropped rather than mapped:
+        the current modules register each parameter once.
+        """
+        is_image = any(key.startswith("conv_layers.") for key in state_dict)
+        if not is_image and not any(key.startswith("network.") for key in state_dict):
+            return state_dict  # already in the current layout
 
-        logger.info("Note: Call configure() with environment before using loaded model")
+        rules = self._IMAGE_KEY_MIGRATION if is_image else self._VECTOR_KEY_MIGRATION
+        migrated: dict = {}
+        for key, value in state_dict.items():
+            if is_image and key.startswith("network."):
+                continue  # duplicate registration of a parameter kept under its canonical name
+            for old_prefix, new_prefix in rules:
+                if key.startswith(old_prefix):
+                    migrated[new_prefix + key[len(old_prefix) :]] = value
+                    break
+            else:
+                migrated[key] = value
+        return migrated
+
+    def _load_legacy_networks(self, state_dict: dict) -> None:
+        """Place a migrated pre-006 state dict into both networks.
+
+        The legacy format never saved the target network separately, so loading the
+        online weights into both reproduces its previous (lag-destroying) behaviour
+        exactly. There is no better information available from such a checkpoint.
+        """
+        if self._q_network is None:
+            return
+        self._q_network.load_state_dict(state_dict)
+        if self._target_network is not None:
+            self._target_network.load_state_dict(state_dict)
 
     def load_from_dict(self, model_data: dict) -> None:
         """
@@ -517,24 +377,9 @@ class DeepQLearningModel(RLModel[DeepQLearningModelHyperParams]):
 
         Args:
             model_data: Dictionary containing model data
-
-        Raises:
-            KeyError: If required keys are missing from model_data
         """
         self._import(model_data)
         logger.info(f"Loaded {self.model_name} model from dictionary")
-
-    def predict(self, observation: np.ndarray | int) -> int:
-        """
-        Predict the best action for a given observation (inference mode).
-
-        Args:
-            observation: Current observation from the environment
-
-        Returns:
-            Selected action index
-        """
-        return self.act(observation, training=False)
 
 
 __all__ = ["DeepQLearningModel"]

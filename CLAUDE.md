@@ -30,7 +30,7 @@ uv run hercule play <model.json> <environment.json>        # replay a trained mo
 uv run hercule play <model.json> <environment.json> --no-render
 uv run hercule report outputs/frozenlake_4x4              # individual or comparative report (auto-detected)
 
-uv run pytest                            # 50 tests, ~25s
+uv run pytest                            # 264 tests, ~15s
 uv run pytest tests/config/test_config_expansion.py::TestConfigExpansion::test_expand_model_variants
 uv run pytest -m "not slow"              # markers: slow, integration, unit (--strict-markers is on)
 
@@ -100,8 +100,8 @@ resolves through that registry, and YAML `models[].name` is the same key.
 
 Current hierarchy:
 - `td_models/` — abstract `TDModel` (Q-table, ε-greedy, epoch loop); subclasses only implement `update()`:
-  `simple_q_learning/` (off-policy), `simple_sarsa/` (on-policy). Requires **discrete** action *and* observation
-  spaces (`environnements/spaces_checker.py`).
+  `simple_q_learning/` (off-policy), `simple_sarsa/` (on-policy). Declares
+  `supported_spaces = {(DISCRETE, DISCRETE)}` on `TDModel`, which both subclasses inherit.
 - `deep_q_learning/` — DQN (PyTorch): `QNetwork` picks MLP for 1-D observations / CNN for 3-D, plus
   `ExperienceReplayBuffer`.
 - `dummy/` — random baseline, works on any space.
@@ -281,9 +281,16 @@ end user reads.
   samples are not. Check the source before following them.
 - `load_from_dict()` is used by `controller.play_interactive()` but is **not** declared on `RLModel`; it is
   implemented per model (`TDModel`, `DummyModel`, DQN). A new model without it breaks `hercule play` only.
-- `TDModel.configure()` returns `False` (instead of raising) when the env spaces are not discrete, and
-  `Supervisor` ignores the return value — pairing a tabular model with e.g. `CartPole-v1` fails later with an
-  unrelated error. Validate the pairing in the config.
+- Every concrete model declares `supported_spaces: ClassVar[frozenset[tuple[SpaceKind, SpaceKind]]]`, and
+  `Supervisor` checks it **before** `configure()`, skipping a mismatched (environment, model) pair with a message
+  naming both kinds and carrying on with the rest. Two rules make this work and are easy to undo by accident.
+  (1) **There is no default.** A permissive one would silently pair a forgetful new model with any environment —
+  the exact failure this replaced, where `configure()` returned `False` and `Supervisor` ignored the return.
+  `get_available_models()` refuses to register a concrete model that does not declare it. (2) The check must not
+  live behind `configure()`: `DeepQLearningModel.configure` calls `super().configure(...)` and **discards its
+  return value**, so a base-class rejection would never propagate. Note `hasattr(RLModel, "supported_spaces")` is
+  `False` — a bare `ClassVar` annotation with no assignment creates no attribute, which is what makes the
+  registry gate work.
 - `save_environment()` reads the spec of the env `gym.make` returned (below Hercule's wrappers), **not**
   `env.unwrapped.spec`: only the former carries `max_episode_steps` (the `TimeLimit` lives on the outer env).
 - `BaseConfig.expand_variants()` builds variants with `model_copy()`, so subclass fields (`entry_point`,
@@ -291,7 +298,29 @@ end user reads.
   would silently drop them.
 - `EnvironmentManager.load_environment()` still contains debug `print()` calls; `Supervisor` bypasses that class
   and uses `EnvironmentFactory` directly.
-- Model persistence is JSON, so `save_every_n_epoch` on a large DQN writes big files; tune it per experiment.
+- **A truncation is not a termination, and `CartPole-v1` cannot show you the difference.** A Gymnasium time-limit
+  truncation leaves the successor state with value, so the bootstrap must survive it; only `terminated` zeroes
+  the TD target. `deep_q_learning` used to push `done = terminated or truncated` as one flag and mask on it,
+  which is wrong on every horizon-truncated environment — `Pendulum-v1` *always* truncates and never terminates.
+  The trap is trying to demonstrate the fix on CartPole: measured over a controlled same-seed pair, at the
+  default 500-step horizon the agent never gets there (max 300 over 150 epochs), so **0 episodes truncate** and
+  before/after are identical to the digit; capped at 100 steps the truncations do happen but the task becomes
+  trivial and both conditions saturate the ceiling (`last50` 99.96/100). The unit tests on the target itself are
+  the proof; a behavioural delta needs an environment that truncates *and* still has value to estimate.
+- **`torch.load(..., weights_only=True)` rejects `np.random.get_state()`.** Checkpoints store RNG state so a
+  resumed run continues its stream, and `weights_only=True` is non-negotiable (`weights_only=False` makes
+  `hercule play` on a shared model an arbitrary-code-execution path). Measured round-trip: the torch RNG tensor,
+  `random.getstate()` and `Generator.bit_generator.state` all load cleanly; the legacy NumPy tuple raises
+  `UnpicklingError` because it contains an `ndarray`. So the model owns one `np.random.default_rng(seed)` and
+  everything routes through it — a bare `np.random.*` call elsewhere would consume a generator whose state is
+  never checkpointed, producing a resume that looks correct and is not.
+- Model persistence is JSON with base64-encoded `torch.save` payloads (`format_version: 2`), and the legacy
+  list encoding is still readable so models already under `outputs/` keep loading. Sizing is dominated by
+  arithmetic, not by the encoder: a checkpoint holds the online network, the target network (its lag cannot be
+  reconstructed) and Adam's two per-parameter moment buffers, so it is **~4x one network's weights**. Measured on
+  the stacked CarRacing shape (2.19 M params): 11.70 MB for one network, 22.35 MB untrained, 44.69 MB trained,
+  against 133.9 MB under the old `tolist()` encoding. gzip buys ~9% — float32 weights are near-random — so do
+  not expect compression to rescue a size target. Tune `save_every_n_epoch` per experiment accordingly.
 - The repo is **Ruff-clean** as of 2026-07-28 (`check` and `format --check` both pass). Keep it that way: a new
   violation is yours. Note `ruff format` also reformats Python snippets inside `.md` files.
 - CLI output is emoji-heavy (`🎯 📊 ✅ …`). `harden_output_streams()` in `cli/main.py` runs from the group
@@ -470,3 +499,72 @@ end user reads.
   need different wording — in both `controller.generate_experiment_report` and the `hercule report` CLI, so a
   locked output is reported as "Cannot write report output: ..." and names the actionable fix (close the
   program holding the file) rather than blaming invalid input.
+- **A resumed off-policy run (DQN, SAC) restarts with an EMPTY replay buffer — this is expected behaviour,
+  not a bug.** `OffPolicyReplayModel._export()` (`src/hercule/models/off_policy/__init__.py`) checkpoints
+  every network including the delayed copies, every optimizer's state, all three random-number-generator
+  streams and the epoch/step counters — but never the replay buffer's *contents*. Storing every stored
+  transition would cost gigabytes per checkpoint (SAC's default `replay_buffer_size` is `100000`; an image
+  observation stacked several frames deep runs tens of KB each), which is the entire reason a *replay*
+  buffer exists in the first place rather than keeping the full history in the checkpoint. The consequence
+  is a genuine discontinuity in the learning curve at every resume: the buffer refills from empty, and no
+  gradient step happens again until `_ready_to_update()` sees `step_count >= learning_starts` and enough
+  transitions for one `batch_size`, so the curve visibly pauses or dips right at the resume point. This is
+  the single most likely thing in this feature to be misread as a defect in the resume logic — before
+  suspecting one, check whether the things that ARE checkpointed (optimizer state, the temperature, the
+  delayed copies' lag, all three RNG streams — SC-005) actually reverted; if they did not, the step in the
+  curve is the buffer doing exactly what it is documented to do.
+- **Module construction order is observable behaviour whenever a seeded RNG initialises weights — the
+  single most expensive thing to rediscover in this feature.** `nn.Linear` and `nn.Conv2d` draw from
+  torch's global RNG in their constructors, and `OffPolicyReplayModel.configure()`
+  (`src/hercule/models/off_policy/__init__.py`) seeds that RNG exactly once, immediately before
+  `_build_networks()`. That makes the ORDER and NUMBER of parameterised module constructions between the
+  seed call and the first forward pass part of the checkpoint format, not an implementation detail:
+  reordering two `nn.Linear` calls, or adding or removing one, produces different initial weights from an
+  identical seed, and the resulting diff in a bit-identity test (the golden fixture, since retired)
+  looks exactly like a numerical bug in the algorithm while being nothing but a constructor-ordering
+  change. Two consequences that actually shaped this feature's code, not abstract caution:
+  - `Encoder`'s (`src/hercule/models/off_policy/__init__.py`) encoder/head split — reused by `QNetwork`
+    (`deep_q_learning`), `GaussianTanhActor` and `ContinuousCritic` (`sac`, `continuous_actor_critic`) —
+    falls at the LAST layer and nowhere else, because that is the only split that reproduces the
+    pre-refactor construction sequence on both the vector branch (`Linear→ReLU→Linear→ReLU`, then a head)
+    and the image branch (three `Conv2d`s, then `Flatten→Linear→ReLU`, then a head). `Encoder` therefore
+    builds its `nn.Sequential` eagerly in `__init__`, never lazily on first forward: a lazy build would move
+    parameter construction to an arbitrary later point relative to `configure()`'s seeding call.
+  - `DeepQLearningModel._build_networks()` still CONSTRUCTS `_target_network` as a second, independent
+    `QNetwork(...)` and only then overwrites it via `load_state_dict(self._q_network.state_dict())` —
+    rather than deep-copying the online network, which would look strictly simpler. The constructed target
+    weights are discarded immediately, but the constructor's second full sequence of `nn.Linear`/`nn.Conv2d`
+    RNG draws is NOT discarded: it advances torch's global RNG state by exactly as much as it always has,
+    and that state is itself part of the checkpoint (`rng_state_b64`). Switching to a copy would leave every
+    FRESH run bit-identical (nothing would consume the second sequence any more) but make every RESUMED run
+    diverge from a checkpoint already written by the current code, since the RNG state at save time would
+    differ from what a copy-based `_build_networks()` produces.
+- **A `state_dict`'s keys are attribute paths — renaming or re-nesting a module renames every key in every
+  checkpoint already written, and `load_state_dict` is strict by default, so the weights are right and the
+  load fails.** Measured on the pre-refactor `DeepQLearningModel`'s convolutional branch:
+  `self.network = nn.Sequential(self.conv_layers, self.fc_layers)` registered every convolutional and dense
+  parameter a SECOND time under `network.*`, on top of its own `conv_layers.*`/`fc_layers.*` registration —
+  20 state-dict entries for 10 actual tensors. `OffPolicyReplayModel._migrate_parameter_keys()`
+  (`src/hercule/models/off_policy/__init__.py`, overridden per model — see `DeepQLearningModel`'s
+  `_VECTOR_KEY_MIGRATION`/`_IMAGE_KEY_MIGRATION`) renames an older payload's keys onto the current
+  encoder/head layout, and on the image branch it drops the `network.*` aliases outright rather than
+  mapping them, since the current modules register each parameter exactly once.
+  This generalises past this one migration: a fixture that compares weight TENSORS is structurally blind to
+  it, because it never opens a file — the golden fixture (retired at feature 007's closure and replaced by
+  the determinism property test, `tests/models/test_determinism.py`: same seed twice is bit-identical,
+  different seeds differ, no recorded expectation) re-trained fresh and hashed `parameters()` in enumeration
+  order, which does not care what the keys are named, so it stayed green through the entire encoder/head
+  rename. Bit-identity (does a fresh run produce the same numbers) and loadability (does an old FILE on
+  disk still load) are two different properties and need two different tests: `test_determinism.py` for the
+  former, `tests/models/test_checkpoint_compat.py` for the latter — the second loads real pre-refactor `model.json` files committed under
+  `tests/fixtures/checkpoints/` and is the one that would have caught the rename breaking every checkpoint
+  already on disk. A related trap on the same refactor: a version-2 checkpoint's `optimizer_state_b64` keys
+  Adam's per-parameter moments (`exp_avg`/`exp_avg_sq`) by INTEGER INDEX into `parameters()`, not by name —
+  so `parameters()` enumeration order is load-bearing across any module restructuring even once every
+  state-dict KEY has migrated correctly. A key-correct migration that happened to change enumeration order
+  would still attach the wrong optimizer moments to the wrong tensor, silently, with no error and no wrong
+  weight hash, diverging only on the next gradient step. `test_checkpoint_compat.py`'s
+  `test_a_version_2_optimizer_state_attaches_to_the_right_parameters` certifies the order itself, not just
+  the names or the shapes — an earlier version of that test compared shapes and wrongly assumed that was
+  enough, since e.g. the vector branch has two parameters both shaped `(128,)` that a swap within the pair
+  would not have been caught by.

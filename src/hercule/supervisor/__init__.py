@@ -52,6 +52,13 @@ class Supervisor(BaseModel):
                 save_environment(environment, env_save_path, environment_config)
 
                 model = create_model(model_config.name)
+                if not model.supports_environment(environment):
+                    logger.warning(
+                        f"Skipping {model_config.name} on {environment_config.name}: "
+                        f"{model.describe_space_mismatch(environment)}"
+                    )
+                    continue
+
                 provided_hyperparameters = model_config.get_hyperparameters_dict()
                 model.configure(environment, provided_hyperparameters)
                 model.load(directory)
@@ -72,6 +79,13 @@ class Supervisor(BaseModel):
 
                 environment = environment_factory.get_or_create_from_config(environment_config)
                 model = create_model(model_config.name)
+                if not model.supports_environment(environment):
+                    logger.warning(
+                        f"Skipping {model_config.name} on {environment_config.name}: "
+                        f"{model.describe_space_mismatch(environment)}"
+                    )
+                    continue
+
                 provided_hyperparameters = model_config.get_hyperparameters_dict()
                 model.configure(environment, provided_hyperparameters)
                 model.load(directory)
