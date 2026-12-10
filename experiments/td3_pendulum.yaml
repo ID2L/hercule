@@ -1,0 +1,28 @@
+# Configuration for the TD3 Pendulum-v1 training bar (SC-001 of specs/009-td3).
+#
+# The bar is a mean test reward strictly above -200 over 20 evaluation episodes.
+# `Pendulum-v1` NEVER terminates -- every episode is truncated at 200 steps -- so a
+# target that masks the bootstrap on truncation would be wrong on every episode.
+
+name: "td3_pendulum"
+
+environments:
+  - name: "Pendulum-v1"
+
+models:
+  - name: "td3"
+    hyperparameters:
+      - key: "learning_starts"
+        value: 1000
+      - key: "batch_size"
+        value: 256
+      - key: "actor_learning_rate"
+        value: 0.0003
+      - key: "critic_learning_rate"
+        value: 0.0003
+      - key: "seed"
+        value: 42
+
+learn_max_epoch: 300
+test_epoch: 20
+base_output_dir: "outputs"

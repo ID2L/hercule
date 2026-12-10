@@ -26,7 +26,15 @@ def test_registry_returns_exactly_the_concrete_models() -> None:
     """
     available = get_available_models()
 
-    assert set(available.keys()) == {"ddpg", "deep_q_learning", "dummy", "sac", "simple_q_learning", "simple_sarsa"}
+    assert set(available.keys()) == {
+        "ddpg",
+        "deep_q_learning",
+        "dummy",
+        "sac",
+        "simple_q_learning",
+        "simple_sarsa",
+        "td3",
+    }
     for abstract in ("tdmodel", "offpolicyreplaymodel", "continuousactorcriticmodel"):
         assert abstract not in available
 
