@@ -1,5 +1,31 @@
 <!-- Sync Impact Report
-Version change: 1.2.0 → 1.3.0 (MINOR: two additive Root Class Registry entries,
+Version change: 1.3.0 → 1.4.0 (MINOR: two additive Root Class Registry entries)
+Modified principles: none
+Added sections: none
+Removed sections: none
+Rationale:
+  Feature 010 adds PPO, the first on-policy algorithm. Its ancestor needs the same
+  seeding order, observation pipeline, action mapping, act/predict contract and
+  checkpoint core as `OffPolicyReplayModel`, so those concerns are extracted,
+  unchanged, into `EpisodicModelBase` (`src/hercule/models/episodic.py`), which
+  both `OffPolicyReplayModel` and the new `OnPolicyRolloutModel` (rollout buffer,
+  GAE, reward scaling, rollout-boundary update) extend. Both new classes are
+  abstract intermediates whose lifecycle contracts concrete models depend on, the
+  same position `TDModel` and `OffPolicyReplayModel` already hold here, so the
+  1.3.0 precedent decides their inclusion.
+Backward compatibility: ADDITIVE. `OffPolicyReplayModel`'s public and protected
+  surface is unchanged (its members are now partly inherited); no abstract method
+  is added, removed or renamed on any existing root class; checkpoint formats are
+  unchanged. The extraction was checked bit-identical (weights, optimizer and RNG
+  states, rewards, checkpoint keys) for DQN, SAC and DDPG against the parent commit.
+Callers updated: none required.
+Templates requiring updates:
+  - .specify/templates/plan-template.md ✅ (no conflict)
+  - .specify/templates/spec-template.md ✅ (no conflict)
+  - .specify/templates/tasks-template.md ✅ (no conflict)
+Follow-up TODOs: none
+
+Previous: 1.2.0 → 1.3.0 (MINOR: two additive Root Class Registry entries,
   plus one clarifying sentence in Principle VI)
 Modified principles:
   - VI. Extensibility & Discoverability: one narrow exemption added, stating that
@@ -239,7 +265,9 @@ altered lifecycle contracts) MUST trigger a constitution review.
 |--------------------|--------------------------------------------|-------------------------------------------|
 | `RLModel`          | `src/hercule/models/__init__.py`           | Abstract base for all RL algorithms       |
 | `TDModel`          | `src/hercule/models/td_models/__init__.py` | Abstract base for tabular TD algorithms   |
+| `EpisodicModelBase` | `src/hercule/models/episodic.py` | Abstract base shared by the off-policy and on-policy deep models |
 | `OffPolicyReplayModel` | `src/hercule/models/off_policy/__init__.py` | Abstract base for replay-based off-policy algorithms |
+| `OnPolicyRolloutModel` | `src/hercule/models/on_policy/__init__.py` | Abstract base for rollout-based on-policy algorithms |
 | `ContinuousActorCriticModel` | `src/hercule/models/continuous_actor_critic/__init__.py` | Abstract base for continuous actor-critic algorithms |
 | `BaseConfig`       | `src/hercule/config/__init__.py`           | Base Pydantic model for configurations    |
 | `HyperParamsBase`  | `src/hercule/config/__init__.py`           | Base class for typed hyperparameters      |
@@ -274,4 +302,4 @@ altered lifecycle contracts) MUST trigger a constitution review.
 - Use `AGENTS.md` at the repository root for runtime AI-agent development
   guidance.
 
-**Version**: 1.3.0 | **Ratified**: 2026-02-26 | **Last Amended**: 2026-09-15
+**Version**: 1.4.0 | **Ratified**: 2026-02-26 | **Last Amended**: 2026-12-10

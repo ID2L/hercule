@@ -42,7 +42,9 @@ and, if semantics change, a constitutional amendment.
 |--------------------|--------------------------------------------|-------------------------------------------|
 | `RLModel`          | `src/hercule/models/__init__.py`           | Abstract base for ALL RL algorithms       |
 | `TDModel`          | `src/hercule/models/td_models/__init__.py` | Abstract base for tabular TD algorithms   |
+| `EpisodicModelBase` | `src/hercule/models/episodic.py` | Abstract base shared by the off-policy and on-policy deep models |
 | `OffPolicyReplayModel` | `src/hercule/models/off_policy/__init__.py` | Abstract base for replay-based off-policy algorithms |
+| `OnPolicyRolloutModel` | `src/hercule/models/on_policy/__init__.py` | Abstract base for rollout-based on-policy algorithms |
 | `ContinuousActorCriticModel` | `src/hercule/models/continuous_actor_critic/__init__.py` | Abstract base for continuous actor-critic algorithms |
 | `BaseConfig`       | `src/hercule/config/__init__.py`           | Base Pydantic model for named configs     |
 | `HyperParamsBase`  | `src/hercule/config/__init__.py`           | Base for typed hyperparameter classes     |
@@ -155,6 +157,28 @@ dimension, cached only when the action space is a `Box`) and must store actions 
 normalised coordinates in the replay buffer, converting to the environment's bounds only where the
 environment is actually stepped. See `src/hercule/models/sac/__init__.py` (`SACModel`) for a concrete
 example of both hook surfaces.
+
+### EpisodicModelBase and OnPolicyRolloutModel Extension Points
+
+`EpisodicModelBase` (`src/hercule/models/episodic.py`) is the common parent of both deep families: it seeds
+torch, `random` and the model's own NumPy `Generator` immediately before `_build_networks()`, seeds only the first
+`env.reset()` of a fresh run (`_reset_environment`), owns the observation pipeline, the Box action map, `act` /
+`predict` / `begin_episode` and the checkpoint core. The hooks `_build_networks`, `_build_optimizers`,
+`_select_action`, `_networks`, `_optimizers` are declared there; `_update` and `_CHECKPOINT_FORMAT_VERSION` are
+per family (off-policy 3, on-policy 1).
+
+`OnPolicyRolloutModel` (`src/hercule/models/on_policy/__init__.py`) adds a rollout buffer that persists across
+episodes, GAE (`compute_gae`, three bootstrap cases), training-only reward scaling and the rollout-boundary update
+trigger. Subclasses implement, on top of the common hooks:
+
+```python
+@abstractmethod def _policy_step(self, observation) -> tuple: ...   # (env_action, stored_action, log_prob, value)
+@abstractmethod def _value(self, observation) -> float: ...         # bootstrap value of one observation
+@abstractmethod def _update(self, batch: RolloutBatch) -> dict[str, float]: ...  # one full update, diagnostics
+```
+
+Evaluation (`train_mode=False`) must touch neither the rollout, the reward scaler, the counters nor any random
+stream. See `src/hercule/models/ppo/__init__.py` (`PPOModel`).
 
 ## Coding Standards
 

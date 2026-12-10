@@ -111,6 +111,14 @@ Current hierarchy:
   clipped double-Q targets, delayed policy updates (`policy_delay`) and target policy smoothing. No Root Class
   API change.
 - `dummy/` — random baseline, works on any space.
+- `episodic.py` (a module, not a package) — abstract `EpisodicModelBase`, the part `OffPolicyReplayModel` and
+  `OnPolicyRolloutModel` share: seeding before `_build_networks()`, seeded first reset (`_reset_environment`),
+  observation pipeline, Box action map, `act`/`predict`, checkpoint core. Extracted bit-identically (specs/010-ppo).
+- `on_policy/` — abstract `OnPolicyRolloutModel`: rollout buffer kept across episodes (one epoch is still one
+  episode; the update fires mid-episode when `n_steps` transitions are stored), `compute_gae` with the three
+  bootstrap cases (terminated: 0, truncated and rollout cut: `V(s_{t+1})`), `RewardScaler` (training only),
+  on-policy `format_version` 1; the partial rollout is not checkpointed. `ppo/` — PPO on it: tanh-squashed
+  Gaussian storing the pre-tanh `z`, state-independent `log_std`, separate actor/critic `Encoder`s, one Adam.
 
 ### Adding a model
 

@@ -30,12 +30,19 @@ def test_registry_returns_exactly_the_concrete_models() -> None:
         "ddpg",
         "deep_q_learning",
         "dummy",
+        "ppo",
         "sac",
         "simple_q_learning",
         "simple_sarsa",
         "td3",
     }
-    for abstract in ("tdmodel", "offpolicyreplaymodel", "continuousactorcriticmodel"):
+    for abstract in (
+        "tdmodel",
+        "offpolicyreplaymodel",
+        "continuousactorcriticmodel",
+        "episodicmodelbase",
+        "onpolicyrolloutmodel",
+    ):
         assert abstract not in available
 
 
@@ -82,5 +89,5 @@ def test_create_model_error_names_available_models() -> None:
         create_model("not_a_real_model")
 
     message = str(exc_info.value)
-    for name in ("ddpg", "deep_q_learning", "dummy", "sac", "simple_q_learning", "simple_sarsa"):
+    for name in ("ddpg", "deep_q_learning", "dummy", "ppo", "sac", "simple_q_learning", "simple_sarsa"):
         assert name in message

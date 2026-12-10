@@ -1,0 +1,51 @@
+# Configuration for the PPO Pendulum-v1 bar (spec 010).
+#
+# The bar: the median over seeds 0/1/2 of the mean test reward over 20 evaluation
+# episodes is strictly above -200 after 1000 training episodes (200k steps).
+# `Pendulum-v1` never terminates -- every episode is truncated at 200 steps -- so GAE
+# must bootstrap from the final observation on every episode end. Every
+# hyperparameter below is the default, listed for readability; `seed` is the sweep.
+
+name: "ppo_pendulum"
+
+environments:
+  - name: "Pendulum-v1"
+
+models:
+  - name: "ppo"
+    hyperparameters:
+      - key: "seed"
+        value: [0, 1, 2]
+      - key: "learning_rate"
+        value: 0.0003
+      - key: "n_steps"
+        value: 2048
+      - key: "batch_size"
+        value: 64
+      - key: "n_epochs"
+        value: 10
+      - key: "discount_factor"
+        value: 0.99
+      - key: "gae_lambda"
+        value: 0.95
+      - key: "clip_range"
+        value: 0.2
+      - key: "vf_coef"
+        value: 0.5
+      - key: "ent_coef"
+        value: 0.0
+      - key: "max_grad_norm"
+        value: 0.5
+      - key: "normalize_advantage"
+        value: true
+      - key: "log_std_init"
+        value: -0.5
+      - key: "normalize_reward"
+        value: true
+      - key: "frame_stack"
+        value: 0
+
+learn_max_epoch: 1000
+test_epoch: 20
+base_output_dir: "outputs"
+save_every_n_epoch: 100

@@ -20,6 +20,7 @@ import pytest
 import hercule.environnements  # noqa: F401  -- registers the oracle
 from hercule.environnements.oracle import ENVIRONMENT_ID, OPTIMAL_RETURN, SUCCESS_BAR
 from hercule.models.ddpg import DDPGModel
+from hercule.models.ppo import PPOModel
 from hercule.models.sac import SACModel
 from hercule.models.td3 import TD3Model
 
@@ -178,3 +179,28 @@ def test_td3_clears_the_pendulum_bar() -> None:
     assert mean_reward > -200, (
         f"mean test reward {mean_reward:.2f} does not clear the -200 bar over 20 evaluation episodes"
     )
+
+
+@pytest.mark.slow
+def test_ppo_clears_the_pendulum_bar() -> None:
+    """PPO must reach a median mean test reward strictly above -200 on Pendulum-v1.
+
+    Median over seeds 0, 1 and 2 of the mean over 20 evaluation episodes, after
+    1000 training episodes with default hyperparameters -- the recipe the bar was
+    calibrated with. `Pendulum-v1` always truncates, so GAE bootstrapping from the
+    final observation is exercised on every episode.
+    """
+    means: dict[int, float] = {}
+    for seed in (0, 1, 2):
+        env = gym.make("Pendulum-v1")
+        model = PPOModel()
+        assert model.configure(env, {"seed": seed})
+        model.env = env
+
+        for _ in range(1000):
+            model.run_epoch(train_mode=True)
+
+        means[seed] = float(np.mean([model.run_epoch(train_mode=False).reward for _ in range(20)]))
+
+    median = float(np.median(list(means.values())))
+    assert median > -200, f"median of per-seed mean test rewards {median:.2f} does not clear -200; per seed: {means}"
