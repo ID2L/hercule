@@ -107,6 +107,9 @@ Current hierarchy:
 - `ddpg/` — DDPG (PyTorch, Box observations and Box actions): subclasses `off_policy.OffPolicyReplayModel`
   directly with ONE critic (`ContinuousCritic`) plus delayed copies of actor and critic; the policy works in
   normalised `[-1, 1]` space and is rescaled only at `env.step` via `to_env_action`. No Root Class API change.
+- `td3/` — TD3 (PyTorch, Box/Box): subclasses `DDPGModel` (DDPG is unchanged) and adds twin critics with
+  clipped double-Q targets, delayed policy updates (`policy_delay`) and target policy smoothing. No Root Class
+  API change.
 - `dummy/` — random baseline, works on any space.
 
 ### Adding a model

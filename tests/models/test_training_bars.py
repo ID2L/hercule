@@ -21,6 +21,7 @@ import hercule.environnements  # noqa: F401  -- registers the oracle
 from hercule.environnements.oracle import ENVIRONMENT_ID, OPTIMAL_RETURN, SUCCESS_BAR
 from hercule.models.ddpg import DDPGModel
 from hercule.models.sac import SACModel
+from hercule.models.td3 import TD3Model
 
 
 @pytest.mark.slow
@@ -128,6 +129,40 @@ def test_ddpg_clears_the_pendulum_bar() -> None:
     assert model.configure(
         env,
         {"learning_starts": 1000, "batch_size": 128, "actor_learning_rate": 3e-4, "seed": 42},
+    )
+    model.env = env
+
+    for _ in range(300):
+        model.run_epoch(train_mode=True)
+
+    total_reward = 0.0
+    for _ in range(20):
+        result = model.run_epoch(train_mode=False)
+        total_reward += result.reward
+    mean_reward = total_reward / 20
+
+    assert mean_reward > -200, (
+        f"mean test reward {mean_reward:.2f} does not clear the -200 bar over 20 evaluation episodes"
+    )
+
+
+@pytest.mark.slow
+def test_td3_clears_the_pendulum_bar() -> None:
+    """TD3 must reach a mean test reward strictly above -200 on Pendulum-v1 (SC-001).
+
+    Same values as `experiments/td3_pendulum.yaml`: 300 training epochs, 20 test episodes.
+    """
+    env = gym.make("Pendulum-v1")
+    model = TD3Model()
+    assert model.configure(
+        env,
+        {
+            "learning_starts": 1000,
+            "batch_size": 256,
+            "actor_learning_rate": 3e-4,
+            "critic_learning_rate": 3e-4,
+            "seed": 42,
+        },
     )
     model.env = env
 
