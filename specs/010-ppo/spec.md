@@ -143,4 +143,32 @@ to 1.4.0 adding `EpisodicModelBase` and `OnPolicyRolloutModel` to the registry, 
 
 ## Measured results
 
-To be filled by T020 (ID2-428).
+**SC-001 (Pendulum bar): met.** Median over seeds 0/1/2 of the mean test reward over 20 episodes, after
+1000 learning episodes: **-175.5 > -200**.
+
+Command: `hercule learn experiments/ppo_pendulum.yaml` (every FR-016 default, Python 3.10, CPU,
+`OMP_NUM_THREADS=1`), code at commit `ae4b920`, measured 2026-12-10. Numbers are read from each run's
+`run_info.json` `testing_metrics` (Hercule's own test phase, deterministic action `tanh(mean)`).
+
+| Seed | Mean test reward (20 ep.) | Learning reward per 100-episode block (stochastic policy) |
+|------|---------------------------|-----------------------------------------------------------|
+| 0 | -218.0 | -1131, -869, -505, -240, -181, -230, -231, -272, -241, -248 |
+| 1 | -155.2 | -1155, -935, -702, -359, -206, -178, -179, -207, -197, -185 |
+| 2 | -175.5 | -1179, -874, -499, -232, -201, -213, -205, -184, -192, -194 |
+| **median** | **-175.5** | |
+
+Notes:
+
+- The bar is met by the median, not by every seed: seed 0 ends at -218. Its learning curve peaks at
+  episodes 400-500 (-181) and then drifts back to about -245, so a constant learning rate with no
+  decay leaves some seed-to-seed spread. Not tuned further: the bar is defined on the median.
+- The same saved policies, evaluated deterministically on 20 fixed reset seeds (10000-10019, the
+  calibration prototype's protocol), score -201.8 / -133.8 / -133.4 (median -133.8). The test-phase
+  numbers above depend on which initial states the test episodes draw.
+- The implementation was checked against the calibration prototype before the run: on the same
+  weights and batch, one full update matches to about 1e-8 (moves of about 3e-2), and rollout
+  collection matches (log-prob 5e-7, value 1e-7, scaled rewards 2e-9 relative, GAE exactly).
+- The `EpisodicModelBase` extraction was checked bit-identical against the parent commit `23a3daf`
+  (weights, Adam state, RNG streams and rewards hashed for DQN, SAC, DDPG and SAC with frame
+  stacking, including a save/load/resume leg).
+- `uv run pytest -m "not slow"`: 408 passed, 7 deselected (Python 3.10).
