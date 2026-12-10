@@ -36,7 +36,7 @@
 - [x] T011 Determinism: same seed same result; different seeds differ.
 - [x] T012 Persistence: round-trip (identical predictions, `log_std`, optimizer, scaler,
   `update_count`, counters), empty rollout after resume.
-- [x] T013 `slow`: Pendulum bar, median of seeds 0/1/2 (SC-001). Written; its measurement is the T015 run (same config).
+- [x] T013 `slow`: Pendulum bar, median of seeds 0/1/2 (SC-001). Passed (`pytest -m slow -k ppo_clears_the_pendulum_bar`, 394.6 s).
 
 ## Experiment (ID2-398, ID2-428)
 

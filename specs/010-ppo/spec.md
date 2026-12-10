@@ -172,3 +172,5 @@ Notes:
   (weights, Adam state, RNG streams and rewards hashed for DQN, SAC, DDPG and SAC with frame
   stacking, including a save/load/resume leg).
 - `uv run pytest -m "not slow"`: 408 passed, 7 deselected (Python 3.10).
+- The slow test `test_ppo_clears_the_pendulum_bar` (its own harness, same defaults) passed on
+  2026-12-10 in 394.6 s.
