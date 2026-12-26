@@ -1,0 +1,45 @@
+# Soft Actor-Critic on RaceEnv, the Crash&Learn Grand Prix custom environment (F1Tenth simulation, copied into
+# custom_environments/race_env).
+#
+# RaceEnv's native action space is continuous -- Box(2,) target speed and steering, both in [-1, 1] -- which is
+# exactly what SAC requires (`SACModel.configure()` rejects a Discrete space), so unlike race_env_dqn.yaml there is
+# no `action_discretization` here: the policy drives the car directly.
+#
+# The observation is Box(102,) (100 LiDAR beams, speed, steering, all normalized to [-1, 1]); it already carries
+# the speed, so `frame_stack` stays at its default of 0.
+#
+# `max_episode_steps: 2000` caps an episode at 100 s of simulated time (20 Hz decisions), well under RaceEnv's own
+# 8000-step limit, to keep the training budget affordable on CPU. An episode also ends earlier when the car
+# completes a lap or stays stuck for 4 s (stagnation).
+#
+# Known RaceEnv caveats (see custom_environments/race_env/README.md): the LiDAR noise is not seeded, so episodes
+# are not reproducible; and an episode ended by stagnation can score positively, likely because reversing across the
+# start line counts as almost a full lap of progress.
+
+name: "race_env_sac"
+
+environments:
+  - name: "RaceEnv-v0"
+    entry_point: "race_env:RaceEnv"
+    # Relative to this YAML file; race_env.py imports env_simulation by its bare module name
+    python_path: ["../custom_environments/race_env"]
+    hyperparameters:
+      - key: "max_episode_steps"
+        value: 2000
+
+models:
+  - name: "sac"
+    hyperparameters:
+      - key: "learning_starts"
+        value: 2000
+      - key: "batch_size"
+        value: 256
+      - key: "replay_buffer_size"
+        value: 200000
+      - key: "seed"
+        value: 42
+
+learn_max_epoch: 300
+test_epoch: 10
+save_every_n_epoch: 50
+base_output_dir: "outputs"

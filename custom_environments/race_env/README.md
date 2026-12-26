@@ -17,4 +17,5 @@ support. Source: `crash-and-learn` repository, `docs/content-CrashAndLearn-maste
 - The simulator is a process-wide singleton: two `RaceEnv` instances in one process share the same car.
 - The LiDAR noise is not seeded by `reset(seed=...)`, so episodes are not reproducible.
 
-Usage: see `experiments/race_env_dummy.yaml` and `experiments/race_env_dqn.yaml`.
+Usage: see `experiments/race_env_dummy.yaml` (random baseline), `experiments/race_env_dqn.yaml` (DQN on discretized
+actions) and `experiments/race_env_sac.yaml` (SAC on the native continuous actions).
