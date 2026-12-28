@@ -19,7 +19,7 @@ import pandas as pd
 from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
 from hercule.run import run_info_file_name
-from hercule.supervisor import environment_file_name
+from hercule.supervisor import environment_file_name, test_environment_file_name
 
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -56,6 +56,12 @@ class RunRecord(BaseModel):
     env_id: str
     env_kwargs: dict[str, bool | int | float | str | None] = Field(default_factory=dict)
     max_episode_steps: int | None = None
+    test_env_kwargs: dict[str, bool | int | float | str | None] | None = Field(
+        default=None,
+        description="Settings of the environment the test phase ran on (`test_environment.json`), when it differs "
+        "from the training one; `None` when the run was tested on its training environment.",
+    )
+    test_max_episode_steps: int | None = None
     hyperparameters: dict[str, bool | int | float | None] = Field(default_factory=dict)
     learning_rewards: list[float] = Field(default_factory=list)
     learning_steps: list[int] = Field(default_factory=list)
@@ -180,6 +186,8 @@ def format_environment_summary(
     env_id: str,
     env_kwargs: dict[str, bool | int | float | str | None],
     max_episode_steps: int | None,
+    test_env_kwargs: dict[str, bool | int | float | str | None] | None = None,
+    test_max_episode_steps: int | None = None,
 ) -> str:
     """Format a Gymnasium environment id and its settings as one prose sentence (FR-001, FR-002).
 
@@ -192,6 +200,9 @@ def format_environment_summary(
         env_id: The Gymnasium environment identifier, e.g. `"FrozenLake-v1"`.
         env_kwargs: The environment settings; `{}` when nothing was overridden.
         max_episode_steps: The episode step cap, or `None` when the environment declares none.
+        test_env_kwargs: Settings of the environment the test phase ran on, when the configuration declared
+            `test_hyperparameters`; `None` otherwise. Only the settings that differ from training are named.
+        test_max_episode_steps: The test environment's episode step cap, named only when it differs.
 
     Returns:
         A single human-readable sentence naming the environment and its settings. When
@@ -207,6 +218,13 @@ def format_environment_summary(
     summary = f"Environment: {env_id} ({settings_text})"
     if max_episode_steps is not None:
         summary += f", max episode steps: {max_episode_steps}"
+    if test_env_kwargs is not None:
+        changed = {k: v for k, v in test_env_kwargs.items() if env_kwargs.get(k, object()) != v}
+        changes = [f"{name}={value}" for name, value in sorted(changed.items())]
+        if test_max_episode_steps is not None and test_max_episode_steps != max_episode_steps:
+            changes.append(f"max episode steps: {test_max_episode_steps}")
+        tested_on = ", ".join(changes) if changes else "the training settings"
+        summary += f". Test metrics were measured on a different configuration: {tested_on}"
     return summary
 
 
@@ -284,6 +302,16 @@ class RunTable(BaseModel):
     def env_kwargs(self) -> dict[str, bool | int | float | str | None] | None:
         """The environment settings shared by all records; `None` when there are none."""
         return self.records[0].env_kwargs if self.records else None
+
+    @property
+    def test_env_kwargs(self) -> dict[str, bool | int | float | str | None] | None:
+        """The test-phase environment settings shared by all records; `None` when tested on the training ones."""
+        return self.records[0].test_env_kwargs if self.records else None
+
+    @property
+    def test_max_episode_steps(self) -> int | None:
+        """The test-phase episode step cap shared by all records; `None` when tested on the training environment."""
+        return self.records[0].test_max_episode_steps if self.records else None
 
     @property
     def max_episode_steps(self) -> int | None:
@@ -430,12 +458,24 @@ def _load_run_record(run_dir: Path) -> RunRecord:
     learning_metrics = run_info_data.get("learning_metrics", [])
     testing_metrics = run_info_data.get("testing_metrics", [])
 
+    # Optional: only a configuration with `test_hyperparameters` writes it.
+    test_environment_data: dict | None = None
+    try:
+        with open(run_dir / test_environment_file_name, encoding="utf-8") as f:
+            test_environment_data = json.load(f)
+    except FileNotFoundError:
+        pass
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{test_environment_file_name} is not valid JSON: {exc}") from exc
+
     return RunRecord(
         directory=run_dir,
         model_name=run_dir.parent.name,
         env_id=environment_data["id"],
         env_kwargs=environment_data.get("kwargs", {}),
         max_episode_steps=environment_data.get("max_episode_steps"),
+        test_env_kwargs=None if test_environment_data is None else test_environment_data.get("kwargs", {}),
+        test_max_episode_steps=(test_environment_data or {}).get("max_episode_steps"),
         hyperparameters=run_info_data.get("model_hyperparameters", {}),
         learning_rewards=[metric.get("reward") for metric in learning_metrics],
         learning_steps=[metric.get("steps_number") for metric in learning_metrics],

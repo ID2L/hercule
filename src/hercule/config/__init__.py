@@ -179,6 +179,26 @@ class EnvironmentConfig(BaseConfig):
     action_discretization: ActionDiscretizationConfig | None = Field(
         default=None, description="Discretize a continuous action space so discrete-action models can use it"
     )
+    test_hyperparameters: list[HyperParameter] = Field(
+        default_factory=list,
+        description="Overrides of `hyperparameters`, key by key, used during the test phase only (e.g. evaluate on "
+        "circuits never seen in training). Scalar values only: they are not expanded into variants.",
+    )
+
+    @field_validator("test_hyperparameters")
+    @classmethod
+    def validate_test_hyperparameters(cls, v: list[HyperParameter]) -> list[HyperParameter]:
+        """Test overrides are one configuration, not a grid, and each key is overridden once."""
+        keys = [hp.key for hp in v]
+        duplicates = sorted({key for key in keys if keys.count(key) > 1})
+        if duplicates:
+            raise ValueError(f"test_hyperparameters overrides {duplicates} more than once")
+        lists = [hp.key for hp in v if isinstance(hp.value, list)]
+        if lists:
+            raise ValueError(
+                f"test_hyperparameters must be scalar (they are not expanded into variants), got a list for {lists}"
+            )
+        return v
 
     @field_validator("entry_point")
     @classmethod
@@ -191,12 +211,36 @@ class EnvironmentConfig(BaseConfig):
         return v
 
     def get_hyperparameters_signature(self) -> str:
-        """Hyperparameter signature, suffixed with the action discretization when there is one."""
-        signature = super().get_hyperparameters_signature()
-        if self.action_discretization is None:
-            return signature
-        discretization = self.action_discretization.get_signature()
-        return discretization if signature == "default" else f"{signature}__{discretization}"
+        """Hyperparameter signature, suffixed with the action discretization and the test overrides when present.
+
+        The test overrides are part of the run directory, so two configurations that differ only in what they are
+        tested on never share (and resume) the same run. Without overrides the signature is unchanged.
+        """
+        parts = [super().get_hyperparameters_signature()]
+        if self.action_discretization is not None:
+            parts.append(self.action_discretization.get_signature())
+        if self.test_hyperparameters:
+            overrides = BaseConfig(name=self.name, hyperparameters=self.test_hyperparameters)
+            parts.append("tst_" + overrides.get_hyperparameters_signature())
+        if len(parts) > 1 and parts[0] == "default":
+            parts.pop(0)
+        return "__".join(parts)
+
+    def get_test_config(self) -> "EnvironmentConfig":
+        """The configuration the test phase runs on: `hyperparameters` overridden by `test_hyperparameters`.
+
+        Returns ``self`` when there is no override. The returned configuration keeps the entry point, python path and
+        action discretization, and has no test overrides of its own.
+        """
+        if not self.test_hyperparameters:
+            return self
+        merged = self.get_hyperparameters_dict() | {hp.key: hp.value for hp in self.test_hyperparameters}
+        return self.model_copy(
+            update={
+                "hyperparameters": [HyperParameter(key=key, value=value) for key, value in merged.items()],
+                "test_hyperparameters": [],
+            }
+        )
 
 
 class RunConfig(BaseModel):

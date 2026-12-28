@@ -1,0 +1,53 @@
+# Roadmap H1 + H2: SAC trained on the 19 training circuits of Crash&Learn's E3 split, tested on the
+# 5 held-out circuits it never saw (Monza, Sakhir, Silverstone, Spa, Zandvoort).
+#
+# Uses crash-and-learn's own packaged environment, not the copy in custom_environments/race_env:
+# it expects a checkout of the (private) crash-and-learn repository next to this one
+# (../crash-and-learn, same parent directory), at a revision that has map_split (roadmap E2/E3).
+#   uv run hercule learn experiments/crash_and_learn_sac_generalization.yaml
+#
+# Differences with race_env_sac.yaml, which runs the copied environment:
+# - actions are physical (target speed 1-4 m/s, steering +-0.4189 rad), rescaled by SAC itself;
+# - reward is 100 x signed progress per step + 50 per lap, -0.5 per wall contact, -10 on stagnation:
+#   a clean lap is worth ~150, so rewards are NOT comparable with race_env_sac's (~1200 per lap).
+# - real circuits are 1.7x to 3.5x the example track: max_episode_steps is sized on the longest lap
+#   of both splits (Spa, 554 m) at 2500 steps per 156 m; training episodes still end at the first lap.
+# Names are short on purpose: the run directory embeds every value, and Windows caps paths at 260 chars
+# (this one is ~170 under D:\code\hercule).
+# Test metrics in run_info.json are measured on the held-out circuits (test_environment.json).
+# Same process, one simulator: do not mix this environment with RaceEnv-v0 in one config
+# (both put a module named env_simulation on sys.path).
+name: "cal_sac_generalization"
+
+environments:
+  - name: "CrashAndLearn-v0"
+    entry_point: "crash_and_learn.registration:make_continuous_env"
+    python_path: ["../../crash-and-learn/src"]
+    hyperparameters:
+      - key: "map_split"
+        value: "train"
+      - key: "max_episode_steps"
+        value: 9000
+    test_hyperparameters:
+      - key: "map_split"
+        value: "heldout"
+
+models:
+  - name: "sac"
+    hyperparameters:
+      # crash-and-learn's experiments/sac_race_v1.yaml (its 8 h night run). Only the values that differ from
+      # Hercule's SAC defaults are listed (learning_rate 3e-4, discount_factor 0.99, tau 0.005, batch_size 256,
+      # init_temperature 1.0 and frame_stack 0 are the defaults), which keeps the run directory short.
+      - key: "replay_buffer_size"
+        value: 300000
+      - key: "step_modulo"
+        value: 2
+      - key: "learning_starts"
+        value: 10000
+      - key: "seed"
+        value: 42
+
+learn_max_epoch: 5000
+test_epoch: 50
+save_every_n_epoch: 50
+base_output_dir: "outputs"

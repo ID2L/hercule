@@ -70,6 +70,7 @@ Each run gets a unique directory from `HerculeConfig.get_directory_for()`:
     environment.json   # gym.make kwargs, from environnements.save_environment()
     model.json         # weights/Q-table + "model_name" key, from RLModel.save()
     run_info.json      # epoch counters + learning_metrics/testing_metrics, from Runner.save()
+    test_environment.json  # only with test_hyperparameters: the env the test phase actually ran on
 ```
 
 The signature is `BaseConfig.get_hyperparameters_signature()`: first 3 letters of each word of the param name +
@@ -148,8 +149,20 @@ wrapper), so `hercule play` and reports rebuild a custom env in a fresh process.
 race_env/` (Crash&Learn F1Tenth `RaceEnv`, copied in; its sim backend and `f110_gym` engine are vendored as-is and
 excluded from ruff; deps in the `custom-environments` uv group) with `experiments/race_env_dummy.yaml` (continuous),
 `experiments/race_env_dqn.yaml` (discretized for DQN) and `experiments/race_env_sac.yaml` (SAC on the native
-continuous actions). A config mixing a continuous env with a discrete-only model is fine: `Supervisor` skips the
-mismatched pairs via `supported_spaces` (see Gotchas).
+continuous actions). `experiments/crash_and_learn_sac_generalization.yaml` instead runs crash-and-learn's own packaged
+environment from a sibling checkout (`../crash-and-learn`, private repo), trained on 19 circuits and tested on 5 unseen.
+A config mixing a continuous env with a discrete-only model is fine: `Supervisor` skips the mismatched pairs via
+`supported_spaces` (see Gotchas).
+
+**Testing on another configuration than the one trained on**: `test_hyperparameters` on an environment overrides its
+`hyperparameters` key by key for the test phase only (`EnvironmentConfig.get_test_config()`, used by
+`Supervisor.execute_test_phase()`). Scalars only (not expanded into variants; duplicates refused). The overrides join
+the env directory signature as `__tst_<signature>`, so runs differing only in what they are tested on never share a
+directory, and a config without them keeps its old signature (existing runs still resume). The tested env is saved as
+`test_environment.json`; `environment.json` keeps describing the training env (what `hercule play` rebuilds), and
+reports name the test settings in their environment summary (`RunRecord.test_env_kwargs`). Mind Windows' 260-character
+path limit: every hyperparameter value is in the run path, so prefer short env ids/config names and omit model
+hyperparameters equal to their defaults.
 
 ### Reports
 

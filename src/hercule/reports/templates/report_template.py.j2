@@ -90,6 +90,11 @@ experiment_dir = _locate_report_dir("{{ environment_file_name }}", r"{{ experime
 # Load environment configuration
 with open(experiment_dir / "{{ environment_file_name }}", encoding="utf-8") as f:
     environment_config = json.load(f)
+# Written only when the configuration declared test_hyperparameters.
+test_environment_path = experiment_dir / "{{ test_environment_file_name }}"
+test_environment_config = (
+    json.loads(test_environment_path.read_text(encoding="utf-8")) if test_environment_path.is_file() else None
+)
 
 # %% [markdown]
 # ### Environment Configuration
@@ -102,6 +107,8 @@ print(
         environment_config["id"],
         environment_config.get("kwargs", {}),
         environment_config.get("max_episode_steps"),
+        None if test_environment_config is None else test_environment_config.get("kwargs", {}),
+        None if test_environment_config is None else test_environment_config.get("max_episode_steps"),
     )
 )
 print("\n## Environment Configuration")

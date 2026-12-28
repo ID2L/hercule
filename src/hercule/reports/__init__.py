@@ -74,7 +74,7 @@ from hercule.reports.sensitivity import (
     variance_decomposition,
 )
 from hercule.run import run_info_file_name
-from hercule.supervisor import environment_file_name
+from hercule.supervisor import environment_file_name, test_environment_file_name
 
 
 logger = logging.getLogger(__name__)
@@ -433,7 +433,13 @@ def generate_individual_report(
     # The environment is named in prose with values baked in as literal text at generation
     # time (FR-001, FR-002, FR-003) — the sole record already loaded above carries them.
     record = run_table.records[0]
-    env_summary = format_environment_summary(record.env_id, record.env_kwargs, record.max_episode_steps)
+    env_summary = format_environment_summary(
+        record.env_id,
+        record.env_kwargs,
+        record.max_episode_steps,
+        record.test_env_kwargs,
+        record.test_max_episode_steps,
+    )
 
     # Prepare template context. The generation-time absolute path is baked in as a last-resort
     # fallback for `_locate_report_dir()` (research R9); forward-slashed so it is a valid raw
@@ -442,6 +448,7 @@ def generate_individual_report(
         "experiment_path": str(experiment_path),
         "experiment_path_posix": str(experiment_path.resolve()).replace("\\", "/"),
         "environment_file_name": environment_file_name,
+        "test_environment_file_name": test_environment_file_name,
         "model_file_name": model_file_name,
         "run_info_file_name": run_info_file_name,
         "tag_remove_cell": TAG_REMOVE_CELL,
@@ -643,7 +650,11 @@ def generate_report(
         # time (FR-001, FR-002) — the run table already built for the manifest above carries
         # them, so no extra disk read is needed.
         env_summary = format_environment_summary(
-            run_table.env_id or "", run_table.env_kwargs or {}, run_table.max_episode_steps
+            run_table.env_id or "",
+            run_table.env_kwargs or {},
+            run_table.max_episode_steps,
+            run_table.test_env_kwargs,
+            run_table.test_max_episode_steps,
         )
 
         # Prepare template context. The generation-time absolute path is baked in as a
@@ -653,6 +664,7 @@ def generate_report(
             "root_path": str(env_params_dir),
             "root_path_posix": str(env_params_dir.resolve()).replace("\\", "/"),
             "environment_file_name": environment_file_name,
+            "test_environment_file_name": test_environment_file_name,
             "model_file_name": model_file_name,
             "run_info_file_name": run_info_file_name,
             "tag_remove_cell": TAG_REMOVE_CELL,
