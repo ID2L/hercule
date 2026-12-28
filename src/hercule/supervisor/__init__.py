@@ -13,6 +13,7 @@ from hercule.run import Runner
 logger = logging.getLogger(__name__)
 
 environment_file_name: Final = "environment.json"
+test_environment_file_name: Final = "test_environment.json"
 
 
 class Supervisor(BaseModel):
@@ -71,13 +72,23 @@ class Supervisor(BaseModel):
                 runner.learn(self.config.learn_max_epoch, self.config.save_every_n_epoch)
 
     def execute_test_phase(self):
+        """Test every trained model, on the environment's `test_hyperparameters` overrides when it declares some.
+
+        The run directory is the learning one (the overrides are part of its signature). With overrides, the
+        environment actually tested on is saved as `test_environment.json` next to `environment.json`, which keeps
+        describing the training environment (`hercule play` and reports rebuild that one).
+        """
         environment_factory = EnvironmentFactory()
         for environment_config in self.config.get_environment_configs():
+            test_config = environment_config.get_test_config()
             for model_config in self.config.models:
                 directory = self.config.get_directory_for(model_config, environment_config)
                 logger.info(f"Running test phase for {model_config.name} on {environment_config.name} in {directory}")
 
-                environment = environment_factory.get_or_create_from_config(environment_config)
+                environment = environment_factory.get_or_create_from_config(test_config)
+                if test_config is not environment_config:
+                    directory.mkdir(parents=True, exist_ok=True)
+                    save_environment(environment, directory / test_environment_file_name, test_config)
                 model = create_model(model_config.name)
                 if not model.supports_environment(environment):
                     logger.warning(

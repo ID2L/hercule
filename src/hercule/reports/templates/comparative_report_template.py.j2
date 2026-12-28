@@ -151,7 +151,15 @@ if constant_metrics:
 
 # %% tags=["{{ tag_remove_input }}"]
 if run_table.env_id is not None:
-    print(format_environment_summary(run_table.env_id, run_table.env_kwargs or {}, run_table.max_episode_steps))
+    print(
+        format_environment_summary(
+            run_table.env_id,
+            run_table.env_kwargs or {},
+            run_table.max_episode_steps,
+            run_table.test_env_kwargs,
+            run_table.test_max_episode_steps,
+        )
+    )
 else:
     print("No run could be loaded; no environment to describe.")
 print(f"Model families compared: {', '.join(run_table.model_names)}")

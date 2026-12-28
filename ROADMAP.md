@@ -1,60 +1,41 @@
 # Roadmap
 
-Planned Hercule evolutions. Environment-side work on the Crash&Learn `RaceEnv` (multi-lap episodes,
+Hercule evolutions. Environment-side work on the Crash&Learn `RaceEnv` (multi-lap episodes,
 multi-circuit training, the train/held-out circuit split) lives in crash-and-learn's `ROADMAP.md` §7
 (items E1–E4). The continuous-action work is done; its design record is
 `specs/ROADMAP-continuous-actions.md`.
 
-## H1 — Evaluate on a different environment configuration than the one trained on
+## H1 — Evaluate on a different environment configuration than the one trained on — done
 
-**Why.** "Learn on n circuits, test on p unseen ones" is impossible today: `Supervisor.execute_test_phase()`
-re-creates exactly the environment configuration of the learning phase. Generalisation is the question a
-benchmark of driving agents most needs to answer.
+`test_hyperparameters` on an environment of the YAML overrides its `hyperparameters`, key by key, for the test phase
+only. Settled points:
+- Directory signature: the overrides join the env signature as `__tst_<signature>`; a config without them keeps its
+  previous signature, so existing runs still resume.
+- List values: the overrides are one configuration, never a grid, so lists are refused there. A set of circuits is
+  passed as one value on the environment side (crash-and-learn's `map_split: "heldout"`, or a comma-separated
+  `map_names` string).
+- Persistence: the tested environment is saved as `test_environment.json`; `environment.json` still describes the
+  training one (what `hercule play` rebuilds), and reports name the test settings in their environment summary.
+- Governance: constitution reviewed, no amendment. No public method of a Root Class Registry entry changes signature;
+  `EnvironmentConfig` (not a registry entry) gains an optional field and `get_test_config()`;
+  `Supervisor.execute_test_phase()` keeps its contract when the field is absent and only swaps the environment it
+  tests on when present.
 
-**Proposal.** An optional `test_hyperparameters` list on an environment of the YAML, overriding (key by key)
-its `hyperparameters` for the test phase only:
+Example: `experiments/crash_and_learn_sac_generalization.yaml` (SAC trained on 19 circuits, tested on 5 unseen).
+Tests: `tests/supervisor/test_test_hyperparameters.py`.
 
-```yaml
-environments:
-  - name: "RaceEnv-v0"
-    entry_point: "race_env:RaceEnv"
-    python_path: ["../custom_environments/race_env"]
-    hyperparameters:
-      - key: "map_names"
-        value: [["example", "Spa", "Monza"]]
-    test_hyperparameters:
-      - key: "map_names"
-        value: [["Silverstone", "Sakhir"]]
-```
+## H2 — Use crash-and-learn's packaged `RaceEnv` instead of Hercule's copy — partly done
 
-**Points to settle in the spec.**
-- Directory signature: the test overrides must be part of the run directory, or two configs differing
-  only in their test circuits would share (and resume) the same run. Likely an `__tst_…` suffix, like
-  `act_dis_…` for action discretization.
-- List values: `expand_variants()` treats a list as a grid axis, so a hyperparameter whose value *is* a
-  list (a set of circuits) needs a way to be passed as one value (above: a list wrapped in a list), or a
-  dedicated field.
-- Persistence: `environment.json` describes the training environment and is what `hercule play` and the
-  reports rebuild; the test configuration needs its own record (e.g. a `test_environment.json`) and the
-  reports must label test metrics with the environment they were measured on.
-- Governance: `Supervisor` and `HerculeConfig` are in the Root Class Registry, so this needs the
-  constitution review and a "Constitution Impact" section in the PR.
+**Done.** crash-and-learn exposes a documented entry point (its E4, `docs/notes/hercule-entry-point.md`):
+`crash_and_learn.registration:make_continuous_env`, with `map_name`/`map_names`/`map_split`, `laps_to_finish`, and
+`render_mode` accepted for `hercule play`. `experiments/crash_and_learn_sac_generalization.yaml` runs it through
+`entry_point` + `python_path` from a sibling checkout (`../crash-and-learn/src`), checked end to end (learn, test on
+held-out circuits, `test_environment.json`).
 
-**Done when** a config trains SAC on some circuits and reports test metrics measured on circuits it never
-saw, and re-running it resumes the same run.
-
-## H2 — Use crash-and-learn's packaged `RaceEnv` instead of Hercule's copy
-
-**Why.** `custom_environments/race_env/` is a copy of the original reference env (with Hercule-side fixes:
-no per-step prints, RL controller by default, the reverse-across-the-start-line reward exploit removed).
-crash-and-learn now ships its own cleaned, tested package (`src/crash_and_learn/env.py`: physical-unit
-actions, seeded LiDAR noise, `map_name`, signed progress reward). Two diverging copies of one environment
-make benchmark numbers incomparable across the two repositories.
-
-**Proposal.** Once crash-and-learn exposes a stable entry point (its E4), point the RaceEnv experiments at it
-(`entry_point` + a git dependency in the `custom-environments` uv group, pinned to a revision), then delete
-`custom_environments/race_env/`. Results under `outputs/race_env_*` were produced by the copy and are not
-comparable with the new environment (different reward scale, action units and termination), so rename the
-experiments rather than resume them.
-
-**Done when** `experiments/race_env_*.yaml` run against crash-and-learn's package and the copy is gone.
+**Not done, needs a decision: deleting `custom_environments/race_env/`.** Hercule is public and crash-and-learn is
+private. A git dependency in the `custom-environments` group would make `uv sync` fail for anyone without access to
+crash-and-learn, including this repository's own docs workflow (`uv sync --frozen` with `default-groups = "all"`).
+Options: keep the copy as the public example (current state), make crash-and-learn's environment public (e.g. publish
+the package), or accept the sibling-checkout requirement and delete the copy. Results under `outputs/race_env_*` come
+from the copy and are not comparable with the packaged environment (different reward scale, action units and step
+budget).
