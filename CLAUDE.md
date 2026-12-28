@@ -146,9 +146,10 @@ untouched — and appends `act_dis_<bins>` to the env directory signature. `save
 settings to a `"hercule"` section of `environment.json`, which `load_environment()` replays (registration +
 wrapper), so `hercule play` and reports rebuild a custom env in a fresh process. Example: `custom_environments/
 race_env/` (Crash&Learn F1Tenth `RaceEnv`, copied in; its sim backend and `f110_gym` engine are vendored as-is and
-excluded from ruff; deps in the `custom-environments` uv group) with `experiments/race_env_dummy.yaml` (continuous)
-and `experiments/race_env_dqn.yaml` (discretized for DQN). The supervisor still pairs every environment with every
-model, so a continuous env and a discrete-only model must go in separate configs (see the `configure()` gotcha).
+excluded from ruff; deps in the `custom-environments` uv group) with `experiments/race_env_dummy.yaml` (continuous),
+`experiments/race_env_dqn.yaml` (discretized for DQN) and `experiments/race_env_sac.yaml` (SAC on the native
+continuous actions). A config mixing a continuous env with a discrete-only model is fine: `Supervisor` skips the
+mismatched pairs via `supported_spaces` (see Gotchas).
 
 ### Reports
 

@@ -8,7 +8,9 @@ environment. Changes from the original, behaviour otherwise identical:
   original module-level ``USE_PURSUIT = True`` silently ignored it), ``controller="pure_pursuit"`` keeps the
   scripted driver for debugging;
 - the episode step cap is a constructor argument (``step_limit``) instead of a module constant;
-- the ``test_obs_scale()`` debugging helper was dropped.
+- the ``test_obs_scale()`` debugging helper was dropped;
+- the progress reward is paid only beyond the furthest point reached this episode, on the simulator's signed
+  wrap-aware progress delta: the original paid ~+200 for reversing across the start line, repeatably.
 
 The simulation backend (``env_simulation.py``) and the vendored ``f110_gym`` engine are copied unchanged, except
 for ``env_simulation``'s ``sys.path`` bootstrap, which points at the ``f110_gym`` package next to it.
@@ -88,7 +90,8 @@ class RaceEnv(gym.Env):
         self._controller = controller
         self._step_limit = step_limit
         self._step_count = 0
-        self._last_progress = 0.0
+        self._odometer = 0.0  # signed laps driven this episode (backwards counts negative)
+        self._best_odometer = 0.0  # furthest point reached this episode, in laps
         self._last_action = np.zeros(2, dtype=np.float32)
         self._pp_lookahead = 1.0  # pure pursuit lookahead distance (m)
         self._pp_speed = 2.0  # pure pursuit target speed (m/s)
@@ -99,7 +102,8 @@ class RaceEnv(gym.Env):
         super().reset(seed=seed)
         reset()
         raw = get_obs(0)
-        self._last_progress = float(raw["progress"])
+        self._odometer = 0.0
+        self._best_odometer = 0.0
         self._step_count = 0
         self._last_action = np.zeros(2, dtype=np.float32)
         return self._get_processed_obs(raw), {}
@@ -131,14 +135,17 @@ class RaceEnv(gym.Env):
             "lap_bonus": 0.0,  # value {0, 1}
         }
         curr_progress = float(raw["progress"])
-        delta = curr_progress - self._last_progress
-        # Big enough to detect jump from ~0.99 (end) to ~0.01 (start)
-        delta += 1 if delta < -0.5 else 0
-        if delta > 0.0:
+        # Progress is rewarded only beyond the furthest point already reached this episode, measured on the
+        # simulator's signed, wrap-aware per-step delta. The original compared raw progress against the last
+        # forward position, so reversing across the start line (progress 0.01 -> 0.99) scored +0.98 laps,
+        # repeatable back and forth: a trained SAC agent learned exactly that loop instead of driving.
+        self._odometer += float(info["progress_delta"].get(0, 0.0))
+        gain = self._odometer - self._best_odometer
+        if gain > 0.0:
             _, t_hi = self._speed_bounds  # Suppose that t_hi > |t_lo|
             ratio = 1 / (t_hi / _DECISION_FREQ_HZ)
-            rewards["progress"] = delta * ratio
-            self._last_progress = curr_progress  # update only if going forward
+            rewards["progress"] = gain * ratio
+            self._best_odometer = self._odometer
 
         # Smoothing penalty — compare raw actions in [-1, 1] policy space
         action_delta = np.array([speed_raw - self._last_action[0], steering_raw - self._last_action[1]])
